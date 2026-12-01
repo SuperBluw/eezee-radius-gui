@@ -9,6 +9,7 @@
 import express from 'express';
 import { UnifiClient, UnifiError, testConnection, validateControllerUrl, validateFingerprint, validateSite } from './unifi.js';
 import { mergeClients } from './unifi-clients.js';
+import { checkVlans } from './unifi-vlan-check.js';
 import { ValidationError } from './validate.js';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -140,6 +141,21 @@ export function unifiRouter({ store, unifi }) {
         site: client.site,
         fetchedAt: new Date().toISOString(),
         clients: mergeClients({ active, known, devices: store.state.devices }),
+      });
+    }),
+  );
+
+  // Are connected clients on the VLAN eezee-radius intends for them?
+  router.get('/vlan-check', (req, res) =>
+    withClient(res, async (client) => {
+      const [active, networks, wlans] = await Promise.all([client.listActiveClients(), client.listNetworks(), client.listWlans()]);
+      const s = store.state;
+      res.json({
+        site: client.site,
+        fetchedAt: new Date().toISOString(),
+        configLive: s.applied?.revision === s.revision,
+        appliedAt: s.applied?.at ?? null,
+        ...checkVlans({ active, networks, wlans, devices: s.devices, vlans: s.vlans, appliedAt: s.applied?.at ?? null }),
       });
     }),
   );

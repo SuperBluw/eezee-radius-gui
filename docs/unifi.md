@@ -93,6 +93,31 @@ you want on a specific VLAN, turn off "Private Wi-Fi address" (iOS), "Use
 randomized MAC" (Android) or "Random hardware addresses" (Windows) for your
 network first, then register the real MAC.
 
+## VLAN check: is each device on the right VLAN?
+
+**UniFi → VLAN check** looks at devices connected right now to the Wi-Fi
+networks that use eezee-radius: SSIDs with **RADIUS MAC Authentication**
+turned on in UniFi. Wired clients and clients on other SSIDs are skipped,
+because eezee-radius doesn't decide their VLAN. For each device it compares:
+
+- **Should be on**: the VLAN registered in eezee-radius, or the guest VLAN
+  for unregistered devices.
+- **Is on**: the VLAN UniFi reports. eezee-radius uses the client's own
+  `vlan` field if UniFi sends it. Otherwise it takes the VLAN of the client's
+  network (`network_id`, then network name), and as a last resort the network
+  whose subnet contains the client's IP. A network without a VLAN ID is the
+  untagged default LAN, VLAN 1. The page shows which method was used.
+
+| Status | Meaning |
+| --- | --- |
+| **Correct** | On the expected VLAN. |
+| **Needs reconnect** | On a different VLAN, but it connected *before* the latest config was applied. RADIUS only decides the VLAN when a device connects, so it moves after reconnecting (toggle Wi-Fi, or use Reconnect in the UniFi app). |
+| **Wrong VLAN** | On a different VLAN, even though it connected *after* the latest config was applied. Usually the UniFi RADIUS profile doesn't have RADIUS-assigned VLANs turned on, the SSID doesn't use the profile, or the VLAN isn't available on the AP's uplink. |
+| **Unknown** | UniFi doesn't say which VLAN the client is on, or there's no guest VLAN in eezee-radius yet. |
+
+The page also warns when there are saved changes that aren't live yet, and
+when no SSID in UniFi has RADIUS MAC Authentication turned on.
+
 ## How it talks to UniFi
 
 | | UniFi OS console | Classic Network Application |
@@ -112,6 +137,8 @@ Endpoints used (all `GET`):
 | `/api/self/sites` | Site list, connection test |
 | `/api/s/<site>/stat/sta` | Clients online now (IP, SSID, network) |
 | `/api/s/<site>/rest/user` | All clients the controller remembers (names, vendor, last seen) |
+| `/api/s/<site>/rest/networkconf` | Networks: VLAN IDs and subnets (VLAN check) |
+| `/api/s/<site>/rest/wlanconf` | SSIDs and whether RADIUS MAC auth is on (VLAN check) |
 
 ## eezee-radius API
 
@@ -122,6 +149,7 @@ Endpoints used (all `GET`):
 | `POST /api/unifi/test` | Test the saved settings again |
 | `DELETE /api/unifi` | Disconnect and forget the settings |
 | `GET /api/unifi/clients` | UniFi clients merged with registrations: `{ site, fetchedAt, clients: [{ mac, name, hostname, vendor, online, lastSeen, wired, ip, ssid, network, randomMac, registered }] }`. Returns 409 if UniFi isn't set up, 502 if it can't be reached. |
+| `GET /api/unifi/vlan-check` | `{ configLive, appliedAt, wlans, summary: { ok, wrong, reconnect, unknown }, skipped, clients: [{ mac, name, ssid, ip, registered, connectedSince, expected, actual, status, reason }] }` |
 | `POST /api/devices/bulk` | `{ devices: [{ mac, name?, vlanId }] }`: create or update registrations, or remove them with `vlanId: null`. All or nothing, one apply. |
 
 ## Developing without a controller

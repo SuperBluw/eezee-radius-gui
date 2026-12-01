@@ -209,6 +209,9 @@ page. It only reads from UniFi, and a local **View Only** account is enough.
 - **Clients**: every device UniFi knows about, online or not, with a VLAN
   dropdown on each row. Assign a batch, then save once. Private (randomized)
   MACs are flagged.
+- **VLAN check**: every device connected to your RADIUS-enabled SSIDs, the
+  VLAN it should be on and the VLAN UniFi says it's on: **Correct**,
+  **Wrong VLAN** or **Needs reconnect**.
 
 See **[docs/unifi.md](docs/unifi.md)** for setup, the account to create, and how it works.
 
@@ -343,6 +346,7 @@ src/
   unifi.js       UniFi controller API client (TLS pinning, login, reads)
   unifi-routes.js  /api/unifi/* endpoints
   unifi-clients.js merge UniFi client lists with registered devices
+  unifi-vlan-check.js  expected vs actual VLAN for connected clients
 public/          UI: index.html, app.js, style.css (no build step)
 freeradius/
   supervisor.sh  FreeRADIUS container entrypoint: validate → install → restart

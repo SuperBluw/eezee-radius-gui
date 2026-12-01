@@ -72,8 +72,8 @@ test('clients: lists UniFi clients and shows which are registered', async (t) =>
   assert.equal(res.status, 200);
   assert.equal(res.body.site, 'default');
   const clients = res.body.clients;
-  assert.equal(clients.length, 8);
-  assert.equal(clients.filter((c) => c.online).length, 6);
+  assert.equal(clients.length, 9);
+  assert.equal(clients.filter((c) => c.online).length, 7);
 
   const tv = clients.find((c) => c.mac === 'a4:77:33:12:9b:01');
   assert.deepEqual(tv.registered, { id: tv.registered.id, name: 'TV', vlanId: 30 });

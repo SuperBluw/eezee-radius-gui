@@ -32,14 +32,31 @@ const KNOWN = [
   { mac: 'd8:3a:dd:42:7e:19', hostname: 'Kids-iPad', oui: 'Apple', last_seen: now - 5 * HOUR },
 ].map((c) => ({ is_wired: false, last_seen: now - 60, first_seen: now - 90 * DAY, ...c }));
 
+// network_id / vlan are filled in for some clients only, to exercise every way
+// eezee-radius works out a client's VLAN (client field, network, subnet).
 const ACTIVE = [
-  { mac: 'a4:77:33:12:9b:01', ip: '192.168.30.21', essid: 'Home', network: 'Media', uptime: 2 * DAY },
-  { mac: '18:b4:30:aa:01:23', ip: '192.168.20.14', essid: 'Home', network: 'IoT', uptime: 6 * DAY },
-  { mac: '3c:22:fb:11:0c:4d', ip: '192.168.99.37', essid: 'Home', network: 'Guests', uptime: 3 * HOUR },
-  { mac: '5a:1e:9c:44:21:07', ip: '192.168.99.52', essid: 'Home', network: 'Guests', uptime: 40 * 60 },
-  { mac: 'b8:27:eb:5d:10:aa', ip: '192.168.1.40', network: 'Default', uptime: 20 * DAY },
-  { mac: '7c:2e:0d:91:3f:66', ip: '192.168.1.77', essid: 'Home', network: 'Default', uptime: 9 * DAY },
-].map((a) => ({ ...KNOWN.find((k) => k.mac === a.mac), last_seen: now - 5, ...a }));
+  { mac: 'a4:77:33:12:9b:01', ip: '192.168.30.21', essid: 'Home', network: 'Media', vlan: 30, uptime: 2 * DAY },
+  { mac: '18:b4:30:aa:01:23', ip: '192.168.20.14', essid: 'Home', network: 'IoT', network_id: 'n20', uptime: 6 * DAY },
+  { mac: '3c:22:fb:11:0c:4d', ip: '192.168.99.37', essid: 'Home', network: 'Guests', network_id: 'n99', uptime: 3 * HOUR },
+  { mac: '5a:1e:9c:44:21:07', ip: '192.168.99.52', essid: 'Home', uptime: 40 * 60 },
+  { mac: 'b8:27:eb:5d:10:aa', ip: '192.168.1.40', network: 'Default', network_id: 'n1', is_wired: true, uptime: 20 * DAY },
+  { mac: '7c:2e:0d:91:3f:66', ip: '192.168.1.77', essid: 'Home', network: 'Default', network_id: 'n1', uptime: 9 * DAY },
+  { mac: '0c:54:15:8a:22:b0', hostname: 'WORK-LT-0231', oui: 'Intel', ip: '192.168.1.120', essid: 'Office', network: 'Default', network_id: 'n1', uptime: 5 * HOUR },
+].map((a) => ({ ...KNOWN.find((k) => k.mac === a.mac), last_seen: now - 5, is_wired: false, ...a }));
+
+const NETWORKS = [
+  { _id: 'n0', name: 'Internet', purpose: 'wan' },
+  { _id: 'n1', name: 'Default', purpose: 'corporate', ip_subnet: '192.168.1.1/24', vlan_enabled: false },
+  { _id: 'n10', name: 'Trusted', purpose: 'corporate', ip_subnet: '192.168.10.1/24', vlan_enabled: true, vlan: '10' },
+  { _id: 'n20', name: 'IoT', purpose: 'corporate', ip_subnet: '192.168.20.1/24', vlan_enabled: true, vlan: '20' },
+  { _id: 'n30', name: 'Media', purpose: 'corporate', ip_subnet: '192.168.30.1/24', vlan_enabled: true, vlan: '30' },
+  { _id: 'n99', name: 'Guests', purpose: 'guest', ip_subnet: '192.168.99.1/24', vlan_enabled: true, vlan: 99 },
+];
+
+const WLANS = [
+  { _id: 'w1', name: 'Home', enabled: true, security: 'wpapsk', radius_mac_auth_enabled: true, radiusprofile_id: 'rp1' },
+  { _id: 'w2', name: 'Office', enabled: true, security: 'wpapsk', radius_mac_auth_enabled: false },
+];
 
 export const SAMPLE_DATA = {
   sites: [{ name: 'default', desc: 'Default', _id: 's1' }],
@@ -47,6 +64,8 @@ export const SAMPLE_DATA = {
   site: {
     'stat/sta': ACTIVE,
     'rest/user': KNOWN,
+    'rest/networkconf': NETWORKS,
+    'rest/wlanconf': WLANS,
   },
 };
 

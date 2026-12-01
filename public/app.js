@@ -658,6 +658,7 @@ async function unifiSettingsView() {
 
 const UNIFI_TABS = [
   ['clients', 'Clients'],
+  ['check', 'VLAN check'],
   ['settings', 'Settings'],
 ];
 
@@ -869,6 +870,96 @@ async function unifiClientsView() {
   ];
 }
 
+// ---- UniFi: VLAN check ----------------------------------------------------------------
+
+const CHECK_STATUS = {
+  ok: ['ok', 'Correct'],
+  wrong: ['err', 'Wrong VLAN'],
+  reconnect: ['pending', 'Needs reconnect'],
+  unknown: ['muted', 'Unknown'],
+};
+
+async function unifiCheckView() {
+  const gate = await unifiGate('check');
+  if (gate) return gate;
+  let data;
+  try {
+    data = await api('GET', '/api/unifi/vlan-check');
+  } catch (err) {
+    return unifiErrorView('check', err);
+  }
+
+  const macAuth = data.wlans.filter((w) => w.macAuth);
+  const vlanLabel = (v) => (v ? `${v.vlan}${v.name ? ` · ${v.name}` : ''}` : '—');
+  const ACTUAL_SOURCE = { client: 'reported by UniFi', network: 'from the client’s network', subnet: 'from the client’s IP address' };
+
+  const tile = (status, count) => {
+    const [cls, label] = CHECK_STATUS[status];
+    return h('div', { class: `tile ${count && status !== 'ok' ? cls : ''}` }, h('div', { class: 'tile-num' }, count), h('div', { class: 'tile-label' }, label));
+  };
+
+  const row = (c) => {
+    const [cls, label] = CHECK_STATUS[c.status];
+    return h(
+      'tr',
+      {},
+      h(
+        'td',
+        {},
+        h('div', {}, c.name ?? c.mac),
+        h('div', { class: 'muted small' }, [c.registered ? null : 'not registered', c.vendor, c.ip].filter(Boolean).join(' · ')),
+      ),
+      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', {}, vlanLabel(c.expected), c.expected ? h('div', { class: 'muted small' }, c.expected.source === 'guest' ? 'guest (not registered)' : 'registered') : null),
+      h('td', {}, vlanLabel(c.actual), c.actual.source ? h('div', { class: 'muted small' }, ACTUAL_SOURCE[c.actual.source]) : null),
+      h('td', {}, h('span', { class: `pill ${cls}` }, label), c.reason ? h('div', { class: 'muted small reason' }, c.reason) : null),
+    );
+  };
+
+  return [
+    pageHead('UniFi'),
+    unifiTabs('check'),
+    h(
+      'p',
+      { class: 'lede' },
+      'Devices connected right now to Wi-Fi networks that use eezee-radius, and whether they’re on the VLAN eezee-radius gives them. Unregistered devices should be on the guest VLAN.',
+    ),
+    data.configLive
+      ? null
+      : h('div', { class: 'notice warn' }, h('strong', {}, 'You have saved changes that aren’t live yet. '), 'FreeRADIUS is still running the previous config, so some devices may show as wrong. Press Apply in the header.'),
+    macAuth.length === 0
+      ? h(
+          'div',
+          { class: 'notice warn' },
+          h('strong', {}, 'No Wi-Fi network in UniFi uses RADIUS MAC authentication yet. '),
+          'Turn on “RADIUS MAC Authentication” for your network in UniFi and point it at eezee-radius (see docs/ap-setup.md in the repo).',
+        )
+      : h('p', { class: 'muted small' }, `Checking Wi-Fi networks: ${macAuth.map((w) => w.name).join(', ')}. ${data.skipped} other online client${data.skipped === 1 ? '' : 's'} (wired, or on other networks) aren’t affected by eezee-radius.`),
+    h('div', { class: 'tiles' }, tile('ok', data.summary.ok), tile('wrong', data.summary.wrong), tile('reconnect', data.summary.reconnect), tile('unknown', data.summary.unknown)),
+    h(
+      'div',
+      { class: 'toolbar-meta' },
+      h('span', { class: 'muted' }, `Updated ${new Date(data.fetchedAt).toLocaleTimeString()}${data.appliedAt ? ` · config applied ${timeAgo(data.appliedAt)}` : ''} · `),
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); render(); } }, 'Refresh'),
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      data.clients.length === 0
+        ? emptyState(macAuth.length ? 'No devices are connected to those networks right now.' : 'Nothing to check yet.')
+        : h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, h('th', {}, 'Device'), h('th', { class: 'hide-sm' }, 'MAC address'), h('th', {}, 'Should be on'), h('th', {}, 'Is on'), h('th', {}, 'Status'))),
+            h('tbody', {}, data.clients.map(row)),
+          ),
+    ),
+    data.summary.reconnect
+      ? h('p', { class: 'muted small' }, 'Devices pick up a VLAN change when they reconnect: toggle Wi-Fi on the device, or use “Reconnect” on the client in the UniFi app.')
+      : null,
+  ];
+}
+
 // ---- router ------------------------------------------------------------------
 
 const routes = {
@@ -877,6 +968,7 @@ const routes = {
   aps: apsView,
   unifi: unifiClientsView,
   'unifi/clients': unifiClientsView,
+  'unifi/check': unifiCheckView,
   'unifi/settings': unifiSettingsView,
 };
 
