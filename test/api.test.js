@@ -217,6 +217,8 @@ test('apply: reports validation errors and tracks applied revision', async (t) =
   assert.equal(res.body.apply.ok, true);
   res = await s.req('GET', '/api/status');
   assert.equal(res.body.appliedRevision, res.body.revision);
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(res.body.version.startsWith(pkg.version), 'status reports the app version');
 
   // FreeRADIUS rejects the config: the data is saved but marked not live.
   s.applier.result = { ok: false, message: 'FreeRADIUS rejected the new config.' };

@@ -4,6 +4,7 @@
 // (render → freeradius -XC → restart) straight away. The response includes the
 // apply result so the UI can show success or the validation error.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -27,6 +28,12 @@ import {
 } from './validate.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+
+// Release images set EEZEE_VERSION at build time; otherwise use package.json's.
+export const VERSION =
+  process.env.EEZEE_VERSION && process.env.EEZEE_VERSION !== 'dev'
+    ? process.env.EEZEE_VERSION
+    : `${JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}${process.env.EEZEE_VERSION === 'dev' ? '-dev' : ''}`;
 
 class HttpError extends Error {
   constructor(status, message, field) {
@@ -220,6 +227,7 @@ export function createApp({ store, applier, secureCookies = false, logsDir = nul
   api.get('/status', (req, res) => {
     const s = store.state;
     res.json({
+      version: VERSION,
       revision: s.revision,
       appliedRevision: s.applied?.revision ?? null,
       appliedAt: s.applied?.at ?? null,

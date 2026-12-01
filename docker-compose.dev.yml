@@ -1,0 +1,21 @@
+# Build both images from this checkout instead of pulling releases.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#
+# Your data volumes are the same either way, so you can switch back to the
+# released images with plain `docker compose pull && docker compose up -d`.
+
+services:
+  freeradius:
+    image: eezee-radius-freeradius:dev
+    build:
+      context: ./freeradius
+      args:
+        VERSION: dev
+
+  app:
+    image: eezee-radius-app:dev
+    build:
+      context: .
+      args:
+        VERSION: dev

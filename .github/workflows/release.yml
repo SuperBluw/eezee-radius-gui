@@ -1,0 +1,144 @@
+# Publishes a release when you push a version tag:
+#
+#   npm version 0.2.0 --no-git-tag-version   # bump package.json (or edit it)
+#   git commit -am "Release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
+#
+# 1. checks the tag matches package.json's version
+# 2. runs the full CI (unit tests + Docker end-to-end smoke test)
+# 3. builds both images for amd64 and arm64 and pushes them to
+#    ghcr.io/<owner>/eezee-radius-app and ghcr.io/<owner>/eezee-radius-freeradius,
+#    tagged 0.2.0, 0.2 and latest (pre-releases like v0.3.0-rc.1 don't get latest)
+# 4. creates a GitHub release with docker-compose.yml attached, so installing
+#    is: download that one file, `docker compose up -d`.
+#
+# See docs/releasing.md.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match package.json version $pkg. Bump package.json first."
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          case "$tag" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: Publish ${{ matrix.image }} image
+    needs: [check, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: app
+            context: .
+          - image: freeradius
+            context: ./freeradius
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name
+        id: name
+        # Registry names must be lowercase; GitHub usernames needn't be.
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/eezee-radius-${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.check.outputs.prerelease == 'false' }}
+          flavor: |
+            latest=${{ needs.check.outputs.prerelease == 'false' }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ needs.check.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  release:
+    name: GitHub release
+    needs: [check, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the release with docker-compose.yml attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          ## Install
+
+          \`\`\`sh
+          mkdir eezee-radius && cd eezee-radius
+          curl -fsSLO https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/docker-compose.yml
+          docker compose up -d
+          \`\`\`
+
+          Then open \`http://<this-machine>:8080\`.
+
+          ## Update an existing install
+
+          \`\`\`sh
+          docker compose pull
+          docker compose up -d
+          \`\`\`
+
+          Your devices, VLANs and settings are kept. Images: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/eezee-radius-app:${VERSION}\` and \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/eezee-radius-freeradius:${VERSION}\` (amd64 + arm64).
+
+          EOF
+          flags=(--title "eezee-radius ${VERSION}" --notes-file notes.md --generate-notes --verify-tag)
+          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" docker-compose.yml "${flags[@]}"

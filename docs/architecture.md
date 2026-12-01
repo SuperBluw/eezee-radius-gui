@@ -147,8 +147,10 @@ Design choices:
   containers. All it can do is put files in one volume. The validation and
   restart logic runs inside the FreeRADIUS container, which has the
   `freeradius` binary needed for `-C` anyway.
-- **Stock image.** The FreeRADIUS container is the official image, unmodified.
-  The supervisor script is bind-mounted read-only and used as the entrypoint.
+- **Near-stock image.** The FreeRADIUS image is the official
+  `freeradius/freeradius-server:latest-3.2` with one file added: the
+  supervisor script, used as the entrypoint ([freeradius/Dockerfile](../freeradius/Dockerfile)).
+  Baking it in means a release is a single `docker-compose.yml`.
 - **Last-known-good survives restarts.** Config that passed validation is copied
   to `active/` on the shared volume. When the FreeRADIUS container restarts or
   is recreated, the supervisor validates and restores it before starting the
