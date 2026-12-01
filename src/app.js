@@ -11,6 +11,7 @@ import cookieSession from 'cookie-session';
 
 import { hashPassword, verifyPassword, LoginLimiter } from './auth.js';
 import { renderAll } from './render.js';
+import { UnifiService, unifiRouter } from './unifi-routes.js';
 import {
   ValidationError,
   normalizeMac,
@@ -95,6 +96,7 @@ export function createApp({ store, applier, secureCookies = false }) {
   const app = express();
   const limiter = new LoginLimiter();
   const applyService = new ApplyService(store, applier);
+  const unifi = new UnifiService(store);
 
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -387,6 +389,8 @@ export function createApp({ store, applier, secureCookies = false }) {
       draft.devices.splice(findIndexOr404(draft.devices, id, 'Device'), 1);
     });
   });
+
+  api.use('/unifi', unifiRouter({ store, unifi }));
 
   app.use('/api', api);
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));

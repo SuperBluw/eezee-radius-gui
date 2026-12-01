@@ -142,6 +142,17 @@ input.invalid, select.invalid { border-color: var(--err); }
 .dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .dialog h2 { margin: 0 0 16px; font-size: 18px; }
 
+/* ---- notices (UniFi status etc.) ---- */
+.notice { border-radius: var(--radius); padding: 12px 16px; margin-bottom: 20px; }
+.notice.ok { background: var(--ok-bg); color: var(--ok); }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+.notice.err { background: var(--err-bg); color: var(--err); }
+.notice .small, .small { font-size: 13px; }
+.notice .btn { margin-top: 4px; }
+.cert { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 10px 0; color: var(--text); }
+.cert dt { color: var(--muted); }
+.cert dd { margin: 0; word-break: break-all; }
+
 /* ---- login ---- */
 .auth-wrap { min-height: 80vh; display: grid; place-items: center; }
 .auth-card { width: min(380px, 100%); padding: 28px; }

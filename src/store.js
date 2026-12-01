@@ -1,8 +1,9 @@
 // A tiny JSON-file data store. The whole state lives in one file that is
 // rewritten atomically (write to a temp file, then rename) on every change.
 //
-// This file holds the admin password hash, the session signing key and the
-// RADIUS shared secrets. It must never be committed (see .gitignore).
+// This file holds the admin password hash, the session signing key, the
+// RADIUS shared secrets and the UniFi password. It must never be committed
+// (see .gitignore).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +22,7 @@ function emptyState() {
     vlans: [], // { id, name, isGuest }
     clients: [], // { id, name, ipaddr, secret }
     devices: [], // { id, mac, name, vlanId }
+    unifi: null, // { url, username, password, site, fingerprint, controllerType }
   };
 }
 

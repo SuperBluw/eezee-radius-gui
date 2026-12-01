@@ -28,6 +28,7 @@ Phone joins Wi-Fi ─► AP: "MAC 3c:22:fb:11:0c:4d?" ─► eezee-radius: "VLAN
 - [Set up your network](#set-up-your-network)
 - [How it works](#how-it-works)
 - [Testing it](#testing-it)
+- [UniFi integration](#unifi-integration)
 - [Day-to-day operations](#day-to-day-operations)
 - [Configuration](#configuration)
 - [Security notes](#security-notes)
@@ -197,6 +198,17 @@ logs it:
 docker compose logs freeradius | grep "unknown client"
 ```
 
+## UniFi integration
+
+If you use UniFi, connect eezee-radius to your controller on the **UniFi**
+page. It only reads from UniFi, and a local **View Only** account is enough.
+
+- **Connect**: UniFi OS consoles and the classic Network Application are both
+  detected automatically. The controller's self-signed certificate is pinned
+  by fingerprint (trust on first use), not ignored.
+
+See **[docs/unifi.md](docs/unifi.md)** for setup, the account to create, and how it works.
+
 ## Day-to-day operations
 
 **Logs**
@@ -325,12 +337,15 @@ src/
   applier.js     hand-off to the FreeRADIUS container
   auth.js        scrypt hashing, login rate limiting
   cli.js         reset-admin
+  unifi.js       UniFi controller API client (TLS pinning, login, reads)
+  unifi-routes.js  /api/unifi/* endpoints
 public/          UI: index.html, app.js, style.css (no build step)
 freeradius/
   supervisor.sh  FreeRADIUS container entrypoint: validate → install → restart
 test/            node:test suites + expected config fixtures
 scripts/
   smoke-test.sh  end-to-end RADIUS test against a running stack
+  fake-unifi.js  fake UniFi controller for tests and UI development
 docs/            spec, architecture, AP setup
 ```
 
@@ -349,6 +364,7 @@ All `/api/*` routes need a logged-in session. All POST/PUT requests must be
 | `GET/POST /api/devices`, `PUT/DELETE /api/devices/:id` | Devices |
 | `POST /api/apply` | Render → `freeradius -XC` → restart |
 | `GET /api/status` | Saved vs applied revision, last apply result |
+| `/api/unifi/*` | UniFi integration: see [docs/unifi.md](docs/unifi.md#eezee-radius-api) |
 
 Every create/update/delete response includes an `apply` object
 (`{ ok, message, at, revision }`) with the result of applying the change.
@@ -358,6 +374,7 @@ Every create/update/delete response includes an `apply` object
 - [docs/mvp-spec.md](docs/mvp-spec.md): the MVP brief, plus notes on how it was implemented
 - [docs/architecture.md](docs/architecture.md): components, apply flow, data model, security
 - [docs/ap-setup.md](docs/ap-setup.md): configuring UniFi / OpenWrt, Docker networking, troubleshooting
+- [docs/unifi.md](docs/unifi.md): connecting eezee-radius to a UniFi controller
 
 ## License
 

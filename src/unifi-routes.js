@@ -1,0 +1,131 @@
+// UniFi integration API: /api/unifi/*
+//
+// Connection settings live in the data file under `unifi`:
+//   { url, username, password, site, fingerprint, controllerType }
+// The password has to be stored in a usable form to log in to UniFi, so it
+// gets the same protection as the RADIUS secrets in that file. It is never
+// sent back to the browser.
+
+import express from 'express';
+import { UnifiClient, testConnection, validateControllerUrl, validateFingerprint, validateSite } from './unifi.js';
+import { ValidationError } from './validate.js';
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+function validateCredential(value, field, label, max) {
+  if (typeof value !== 'string' || value.length === 0) throw new ValidationError(`${label} is required.`, field);
+  if (value.length > max) throw new ValidationError(`${label} must be ${max} characters or fewer.`, field);
+  if (CONTROL_CHARS.test(value)) throw new ValidationError(`${label} cannot contain control characters.`, field);
+  return value;
+}
+
+function settingsView(s, lastTest) {
+  if (!s) return { configured: false };
+  return {
+    configured: true,
+    url: s.url,
+    username: s.username,
+    hasPassword: Boolean(s.password),
+    site: s.site,
+    fingerprint: s.fingerprint ?? null,
+    controllerType: s.controllerType ?? null,
+    lastTest: lastTest ?? null,
+  };
+}
+
+/** Holds one logged-in UniFi client per saved settings, to avoid logging in on every request. */
+export class UnifiService {
+  constructor(store) {
+    this.store = store;
+    this.cached = null; // { key, client }
+    this.lastTest = null;
+  }
+
+  get settings() {
+    return this.store.state.unifi ?? null;
+  }
+
+  #key(s) {
+    return JSON.stringify([s.url, s.username, s.password, s.site, s.fingerprint]);
+  }
+
+  /** A client for the saved settings, or null if UniFi isn't set up. */
+  client() {
+    const s = this.settings;
+    if (!s) return null;
+    const key = this.#key(s);
+    if (this.cached?.key !== key) this.cached = { key, client: new UnifiClient(s) };
+    return this.cached.client;
+  }
+
+  async test() {
+    const s = this.settings;
+    if (!s) return null;
+    const result = await testConnection(s);
+    this.lastTest = { ...result, at: new Date().toISOString() };
+    if (result.ok && result.controllerType !== s.controllerType) {
+      this.store.update((draft) => {
+        if (draft.unifi) draft.unifi.controllerType = result.controllerType;
+      }, { bumpRevision: false });
+    }
+    return this.lastTest;
+  }
+}
+
+export function unifiRouter({ store, unifi }) {
+  const router = express.Router();
+
+  router.get('/', (req, res) => {
+    res.json(settingsView(unifi.settings, unifi.lastTest));
+  });
+
+  // Save settings, then test them. Saved even if the test fails, so the user
+  // can fix one thing at a time (e.g. trust the certificate next).
+  router.put('/', async (req, res) => {
+    const body = req.body ?? {};
+    const prev = unifi.settings;
+    const url = validateControllerUrl(body.url);
+    const username = validateCredential(body.username, 'username', 'Username', 128);
+    const password =
+      typeof body.password === 'string' && body.password !== ''
+        ? validateCredential(body.password, 'password', 'Password', 256)
+        : prev?.password
+          ? prev.password
+          : validateCredential(body.password, 'password', 'Password', 256);
+    const site = validateSite(body.site ?? prev?.site);
+
+    // Keep a pinned certificate only while the controller address is unchanged.
+    let fingerprint = prev && prev.url === url ? (prev.fingerprint ?? null) : null;
+    if (body.fingerprint !== undefined && body.fingerprint !== null) fingerprint = validateFingerprint(body.fingerprint);
+
+    store.update((draft) => {
+      draft.unifi = {
+        url,
+        username,
+        password,
+        site,
+        fingerprint,
+        controllerType: prev && prev.url === url ? (prev.controllerType ?? null) : null,
+      };
+    }, { bumpRevision: false });
+
+    const test = await unifi.test();
+    res.json(settingsView(unifi.settings, test));
+  });
+
+  router.post('/test', async (req, res) => {
+    if (!unifi.settings) return res.status(404).json({ error: 'UniFi is not set up.' });
+    const test = await unifi.test();
+    res.json(settingsView(unifi.settings, test));
+  });
+
+  router.delete('/', (req, res) => {
+    store.update((draft) => {
+      draft.unifi = null;
+    }, { bumpRevision: false });
+    unifi.lastTest = null;
+    res.json(settingsView(null));
+  });
+
+  return router;
+}

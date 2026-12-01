@@ -533,14 +533,135 @@ async function showAuth() {
   $('#main').replaceChildren(authView(session.setupRequired));
 }
 
+// ---- UniFi: connection settings ------------------------------------------------------
+
+const CONTROLLER_LABEL = { unifios: 'UniFi OS console', classic: 'UniFi Network Application' };
+
+/** The result of the last connection test, as a coloured status box. */
+function unifiStatusBox(settings, save) {
+  const t = settings.lastTest;
+  if (!t) return null;
+  if (t.ok) {
+    const site = t.sites.find((s) => s.name === settings.site);
+    return h(
+      'div',
+      { class: 'notice ok' },
+      h('strong', {}, 'Connected. '),
+      `${CONTROLLER_LABEL[t.controllerType] ?? 'UniFi controller'}, site “${site?.desc ?? settings.site}”.`,
+      t.siteFound ? null : h('div', {}, `Site “${settings.site}” wasn’t found. Pick one of the sites below and save again.`),
+    );
+  }
+  if (t.code === 'cert_untrusted' || t.code === 'cert_changed') {
+    const c = t.cert;
+    return h(
+      'div',
+      { class: `notice ${t.code === 'cert_changed' ? 'err' : 'warn'}` },
+      h('strong', {}, t.code === 'cert_changed' ? 'The certificate has changed. ' : 'Trust this certificate? '),
+      t.error,
+      h(
+        'dl',
+        { class: 'cert' },
+        h('dt', {}, 'SHA-256 fingerprint'),
+        h('dd', { class: 'mono' }, c.fingerprint),
+        h('dt', {}, 'Issued to'),
+        h('dd', {}, c.subject ?? '—'),
+        h('dt', {}, 'Issued by'),
+        h('dd', {}, c.issuer ?? '—'),
+        h('dt', {}, 'Expires'),
+        h('dd', {}, c.validTo ?? '—'),
+      ),
+      h(
+        'p',
+        { class: 'small' },
+        'To check it, open the controller in your browser, click the padlock or “Not secure” label, view the certificate, and compare its SHA-256 fingerprint with the one above.',
+      ),
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => save({ fingerprint: c.fingerprint }) }, 'Trust this certificate'),
+    );
+  }
+  return h('div', { class: 'notice err' }, h('strong', {}, 'Couldn’t connect. '), t.error);
+}
+
+async function unifiSettingsView() {
+  const settings = await api('GET', '/api/unifi');
+  const sites = settings.lastTest?.sites ?? [];
+
+  const url = h('input', { type: 'text', name: 'url', value: settings.url ?? '', placeholder: 'https://192.168.1.1', autocomplete: 'off', spellcheck: 'false' });
+  const username = h('input', { type: 'text', name: 'username', value: settings.username ?? '', autocomplete: 'off', spellcheck: 'false' });
+  const password = h('input', {
+    type: 'password',
+    name: 'password',
+    autocomplete: 'new-password',
+    placeholder: settings.hasPassword ? 'Saved. Leave blank to keep it.' : '',
+  });
+  const site =
+    sites.length > 0
+      ? h('select', { name: 'site' }, sites.map((s) => h('option', { value: s.name, selected: s.name === settings.site }, `${s.desc} (${s.name})`)))
+      : h('input', { type: 'text', name: 'site', value: settings.site ?? 'default', spellcheck: 'false' });
+
+  const error = h('div', { class: 'form-error', hidden: true });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save and test');
+
+  const save = async (extra = {}) => {
+    error.hidden = true;
+    submit.disabled = true;
+    submit.textContent = 'Connecting…';
+    try {
+      await api('PUT', '/api/unifi', {
+        url: url.value,
+        username: username.value,
+        password: password.value || undefined,
+        site: site.value,
+        ...extra,
+      });
+      render();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      submit.disabled = false;
+      submit.textContent = 'Save and test';
+    }
+  };
+
+  const form = h(
+    'form',
+    { class: 'card card-pad', novalidate: true },
+    h('h2', {}, 'Controller'),
+    error,
+    field('Controller address', url, 'Your UniFi console (UDM, UCG, Cloud Key…) or Network Application, e.g. https://192.168.1.1 or https://unifi.lan:8443'),
+    field('Username', username, 'A local UniFi account. Ubiquiti cloud accounts with 2FA can’t sign in through the API. A “View Only” admin is enough.'),
+    field('Password', password),
+    field('Site', site, sites.length ? null : 'Leave as “default” unless your controller manages several sites. After a successful test you can pick from a list.'),
+    h(
+      'div',
+      { class: 'form-actions' },
+      settings.configured
+        ? h('button', { class: 'btn btn-quiet btn-danger', type: 'button', onclick: () => confirmDelete('Disconnect from UniFi? The saved address and login are removed. Devices and VLANs are not affected.', async () => { await api('DELETE', '/api/unifi'); render(); }) }, 'Disconnect')
+        : null,
+      submit,
+    ),
+  );
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    save();
+  });
+
+  return [
+    pageHead('UniFi'),
+    h('p', { class: 'lede' }, 'Connect eezee-radius to your UniFi controller. It only reads from UniFi and never changes its settings.'),
+    settings.configured ? unifiStatusBox(settings, save) : null,
+    form,
+  ];
+}
+
 // ---- router ------------------------------------------------------------------
 
-const routes = { devices: devicesView, vlans: vlansView, aps: apsView };
+const routes = { devices: devicesView, vlans: vlansView, aps: apsView, 'unifi/settings': unifiSettingsView };
 
 async function render() {
   const route = location.hash.replace(/^#\//, '') || 'devices';
   const view = routes[route] ?? devicesView;
-  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route));
+  const section = route.split('/')[0];
+  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === section));
   try {
     const content = await view();
     $('#main').replaceChildren(...content);

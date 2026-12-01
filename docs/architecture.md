@@ -36,6 +36,7 @@ FreeRADIUS never reads the app's data. It only reads files the app generated.
 | [`src/app.js`](../src/app.js) | Express app: session/login, REST API, static UI, security headers. |
 | [`src/auth.js`](../src/auth.js) | scrypt password hashing and a login rate limiter. |
 | [`src/cli.js`](../src/cli.js) | `reset-admin` recovery command. |
+| [`src/unifi.js`](../src/unifi.js), [`src/unifi-routes.js`](../src/unifi-routes.js) | Optional read-only UniFi controller integration. See [unifi.md](unifi.md). |
 | [`public/`](../public) | The UI: plain HTML/CSS/JS, no build step. |
 | [`freeradius/supervisor.sh`](../freeradius/supervisor.sh) | Entrypoint for the FreeRADIUS container: runs the server and handles apply requests. |
 
