@@ -390,6 +390,53 @@ export function createApp({ store, applier, secureCookies = false }) {
     });
   });
 
+  // Several devices in one go (used by the UniFi client list): one save, one
+  // apply. Each item is { mac, name?, vlanId }; vlanId null removes the
+  // registration, so the device falls back to the guest VLAN. All or nothing.
+  api.post('/devices/bulk', (req, res) => {
+    const items = req.body?.devices;
+    if (!Array.isArray(items) || items.length === 0) throw new HttpError(400, 'Send a non-empty "devices" list.');
+    if (items.length > 500) throw new HttpError(400, 'At most 500 devices per request.');
+    return saveAndApply(res, 200, (draft) => {
+      const counts = { created: 0, updated: 0, removed: 0 };
+      const seen = new Set();
+      for (const [i, item] of items.entries()) {
+        const where = `Item ${i + 1}: `;
+        let mac;
+        try {
+          mac = normalizeMac(item?.mac);
+        } catch (err) {
+          throw new HttpError(400, where + err.message, 'mac');
+        }
+        if (seen.has(mac)) throw new HttpError(400, `${where}${macToDisplay(mac)} appears twice.`, 'mac');
+        seen.add(mac);
+        const idx = draft.devices.findIndex((d) => d.mac === mac);
+
+        if (item.vlanId === null) {
+          if (idx !== -1) {
+            draft.devices.splice(idx, 1);
+            counts.removed += 1;
+          }
+          continue;
+        }
+        let input;
+        try {
+          input = readDevice({ mac, name: item.name ?? draft.devices[idx]?.name, vlanId: item.vlanId }, draft);
+        } catch (err) {
+          throw new HttpError(err.status ?? 400, `${where}${macToDisplay(mac)}: ${err.message}`, err.field);
+        }
+        if (idx === -1) {
+          draft.devices.push({ id: store.nextId(draft), ...input });
+          counts.created += 1;
+        } else {
+          draft.devices[idx] = { id: draft.devices[idx].id, ...input };
+          counts.updated += 1;
+        }
+      }
+      return counts;
+    });
+  });
+
   api.use('/unifi', unifiRouter({ store, unifi }));
 
   app.use('/api', api);

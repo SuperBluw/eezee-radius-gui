@@ -206,6 +206,9 @@ page. It only reads from UniFi, and a local **View Only** account is enough.
 - **Connect**: UniFi OS consoles and the classic Network Application are both
   detected automatically. The controller's self-signed certificate is pinned
   by fingerprint (trust on first use), not ignored.
+- **Clients**: every device UniFi knows about, online or not, with a VLAN
+  dropdown on each row. Assign a batch, then save once. Private (randomized)
+  MACs are flagged.
 
 See **[docs/unifi.md](docs/unifi.md)** for setup, the account to create, and how it works.
 
@@ -339,6 +342,7 @@ src/
   cli.js         reset-admin
   unifi.js       UniFi controller API client (TLS pinning, login, reads)
   unifi-routes.js  /api/unifi/* endpoints
+  unifi-clients.js merge UniFi client lists with registered devices
 public/          UI: index.html, app.js, style.css (no build step)
 freeradius/
   supervisor.sh  FreeRADIUS container entrypoint: validate → install → restart
@@ -364,6 +368,7 @@ All `/api/*` routes need a logged-in session. All POST/PUT requests must be
 | `GET/POST /api/devices`, `PUT/DELETE /api/devices/:id` | Devices |
 | `POST /api/apply` | Render → `freeradius -XC` → restart |
 | `GET /api/status` | Saved vs applied revision, last apply result |
+| `POST /api/devices/bulk` | Register, re-assign or unregister many devices with one apply |
 | `/api/unifi/*` | UniFi integration: see [docs/unifi.md](docs/unifi.md#eezee-radius-api) |
 
 Every create/update/delete response includes an `apply` object

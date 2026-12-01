@@ -63,6 +63,36 @@ the RADIUS secrets, because it's needed to log in. It's never sent to the
 browser. That's another reason to use a dedicated read-only account and to
 keep backups of the data file private.
 
+## Assigning UniFi clients to VLANs
+
+**UniFi → Clients** lists every client the controller knows: online now,
+or remembered from before. Each row shows:
+
+- the UniFi name (or hostname) and vendor
+- the MAC, with a **private** badge when it's a randomized MAC (see below)
+- whether it's online, and on which SSID and IP (or when it was last seen)
+- a **VLAN** dropdown: the device's current registration, or
+  **Not registered (guest)**
+
+Change as many dropdowns as you like. The bar at the bottom collects the
+changes, and **Save and apply** writes them all in one go, with a single
+FreeRADIUS validate and restart. Picking **Not registered** for a registered
+device removes it, so it falls back to the guest VLAN. New devices are
+registered under their UniFi name. You can rename them on the Devices page.
+
+Search matches name, hostname, vendor, MAC and IP. The filter narrows the list
+to clients that are online now or not registered yet.
+
+### Private (randomized) MAC addresses
+
+Phones and laptops use a different, random MAC per Wi-Fi network by default,
+and can rotate it. A device registered under a random MAC can drop back to
+the guest VLAN when the MAC changes. eezee-radius marks these (the "locally
+administered" bit is set: the second hex digit is 2, 6, A or E). For devices
+you want on a specific VLAN, turn off "Private Wi-Fi address" (iOS), "Use
+randomized MAC" (Android) or "Random hardware addresses" (Windows) for your
+network first, then register the real MAC.
+
 ## How it talks to UniFi
 
 | | UniFi OS console | Classic Network Application |
@@ -80,6 +110,8 @@ Endpoints used (all `GET`):
 | Endpoint | Used for |
 | --- | --- |
 | `/api/self/sites` | Site list, connection test |
+| `/api/s/<site>/stat/sta` | Clients online now (IP, SSID, network) |
+| `/api/s/<site>/rest/user` | All clients the controller remembers (names, vendor, last seen) |
 
 ## eezee-radius API
 
@@ -89,6 +121,8 @@ Endpoints used (all `GET`):
 | `PUT /api/unifi` | Save `{ url, username, password?, site?, fingerprint? }`, then test. Leave `password` out to keep the saved one. Send `fingerprint` to trust a certificate. |
 | `POST /api/unifi/test` | Test the saved settings again |
 | `DELETE /api/unifi` | Disconnect and forget the settings |
+| `GET /api/unifi/clients` | UniFi clients merged with registrations: `{ site, fetchedAt, clients: [{ mac, name, hostname, vendor, online, lastSeen, wired, ip, ssid, network, randomMac, registered }] }`. Returns 409 if UniFi isn't set up, 502 if it can't be reached. |
+| `POST /api/devices/bulk` | `{ devices: [{ mac, name?, vlanId }] }`: create or update registrations, or remove them with `vlanId: null`. All or nothing, one apply. |
 
 ## Developing without a controller
 

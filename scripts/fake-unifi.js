@@ -15,10 +15,39 @@ import { pathToFileURL } from 'node:url';
 
 const FIXTURES = new URL('../test/fixtures/unifi/', import.meta.url);
 
+const now = Math.floor(Date.now() / 1000);
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+
+// A small home network. Field names follow the UniFi API; only the fields
+// eezee-radius reads are included.
+const KNOWN = [
+  { mac: 'a4:77:33:12:9b:01', name: 'Living room TV', hostname: 'chromecast', oui: 'Google' },
+  { mac: '18:b4:30:aa:01:23', hostname: 'nest-thermostat', oui: 'Nest Labs' },
+  { mac: '3c:22:fb:11:0c:4d', name: "Sam's laptop", hostname: 'sams-mbp', oui: 'Apple' },
+  { mac: '5a:1e:9c:44:21:07', hostname: 'Pixel-8', oui: '' },
+  { mac: 'b8:27:eb:5d:10:aa', hostname: 'raspberrypi', oui: 'Raspberry Pi Foundation', is_wired: true },
+  { mac: '7c:2e:0d:91:3f:66', hostname: 'Ring-Doorbell', oui: 'Ring' },
+  { mac: 'f0:9f:c2:00:00:01', name: 'Office printer', oui: 'HP', last_seen: now - 3 * DAY },
+  { mac: 'd8:3a:dd:42:7e:19', hostname: 'Kids-iPad', oui: 'Apple', last_seen: now - 5 * HOUR },
+].map((c) => ({ is_wired: false, last_seen: now - 60, first_seen: now - 90 * DAY, ...c }));
+
+const ACTIVE = [
+  { mac: 'a4:77:33:12:9b:01', ip: '192.168.30.21', essid: 'Home', network: 'Media', uptime: 2 * DAY },
+  { mac: '18:b4:30:aa:01:23', ip: '192.168.20.14', essid: 'Home', network: 'IoT', uptime: 6 * DAY },
+  { mac: '3c:22:fb:11:0c:4d', ip: '192.168.99.37', essid: 'Home', network: 'Guests', uptime: 3 * HOUR },
+  { mac: '5a:1e:9c:44:21:07', ip: '192.168.99.52', essid: 'Home', network: 'Guests', uptime: 40 * 60 },
+  { mac: 'b8:27:eb:5d:10:aa', ip: '192.168.1.40', network: 'Default', uptime: 20 * DAY },
+  { mac: '7c:2e:0d:91:3f:66', ip: '192.168.1.77', essid: 'Home', network: 'Default', uptime: 9 * DAY },
+].map((a) => ({ ...KNOWN.find((k) => k.mac === a.mac), last_seen: now - 5, ...a }));
+
 export const SAMPLE_DATA = {
   sites: [{ name: 'default', desc: 'Default', _id: 's1' }],
   // Keyed by the path after /api/s/<site>/
-  site: {},
+  site: {
+    'stat/sta': ACTIVE,
+    'rest/user': KNOWN,
+  },
 };
 
 /**

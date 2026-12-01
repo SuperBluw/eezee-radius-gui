@@ -153,6 +153,27 @@ input.invalid, select.invalid { border-color: var(--err); }
 .cert dt { color: var(--muted); }
 .cert dd { margin: 0; word-break: break-all; }
 
+/* ---- tabs, toolbars, save bar ---- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px 0 16px; }
+.tabs a { padding: 8px 14px; color: var(--muted); text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--text); }
+.tabs a.active { color: var(--text); border-bottom-color: var(--accent); }
+.toolbar { display: flex; gap: 8px; margin-bottom: 6px; }
+.toolbar input { flex: 1; }
+.toolbar select { width: auto; }
+.toolbar-meta { font-size: 13px; margin-bottom: 10px; }
+tr.changed td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+td select { min-width: 190px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--border); margin-right: 6px; vertical-align: 1px; }
+.dot.online { background: var(--ok); }
+.save-bar {
+  position: sticky; bottom: 16px; margin-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 10px 16px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2); font-weight: 500;
+}
+.save-bar[hidden] { display: none; }
+.save-bar-actions { display: flex; gap: 8px; }
+
 /* ---- login ---- */
 .auth-wrap { min-height: 80vh; display: grid; place-items: center; }
 .auth-card { width: min(380px, 100%); padding: 28px; }

@@ -7,7 +7,8 @@
 // sent back to the browser.
 
 import express from 'express';
-import { UnifiClient, testConnection, validateControllerUrl, validateFingerprint, validateSite } from './unifi.js';
+import { UnifiClient, UnifiError, testConnection, validateControllerUrl, validateFingerprint, validateSite } from './unifi.js';
+import { mergeClients } from './unifi-clients.js';
 import { ValidationError } from './validate.js';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -118,6 +119,30 @@ export function unifiRouter({ store, unifi }) {
     const test = await unifi.test();
     res.json(settingsView(unifi.settings, test));
   });
+
+  /** Run a UniFi read, turning connection problems into a 502 the UI can show. */
+  const withClient = async (res, fn) => {
+    const client = unifi.client();
+    if (!client) return res.status(409).json({ error: 'Connect to UniFi first (UniFi → Settings).', code: 'not_configured' });
+    try {
+      return await fn(client);
+    } catch (err) {
+      if (!(err instanceof UnifiError)) throw err;
+      return res.status(502).json({ error: err.message, code: err.code });
+    }
+  };
+
+  // Every client UniFi knows about, matched against registered devices.
+  router.get('/clients', (req, res) =>
+    withClient(res, async (client) => {
+      const [active, known] = await Promise.all([client.listActiveClients(), client.listKnownClients()]);
+      res.json({
+        site: client.site,
+        fetchedAt: new Date().toISOString(),
+        clients: mergeClients({ active, known, devices: store.state.devices }),
+      });
+    }),
+  );
 
   router.delete('/', (req, res) => {
     store.update((draft) => {
