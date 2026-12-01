@@ -4,6 +4,7 @@
 
 **Put every device on your home Wi-Fi onto the right VLAN, from a simple web page.**
 
+[![CI](https://github.com/SuperBluw/eezee-radius-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperBluw/eezee-radius-gui/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Docker Compose](https://img.shields.io/badge/runs%20with-docker%20compose-2496ED?logo=docker&logoColor=white)
 ![FreeRADIUS 3.2](https://img.shields.io/badge/FreeRADIUS-3.2-0b5394)
@@ -317,7 +318,9 @@ protocol, log parsing, and the UniFi client (against a
 
 **End-to-end**, against the running stack: the smoke test creates a temporary
 VLAN, AP and device, fires real RADIUS requests with `radclient`, checks the
-answers, and cleans up:
+answers, and cleans up. [CI](.github/workflows/ci.yml) runs both on every push
+and pull request (the unit tests on Node 22 and 24, then the smoke test against
+a freshly built stack):
 
 ```sh
 ADMIN_USER=admin ADMIN_PASS='your-admin-password' scripts/smoke-test.sh
