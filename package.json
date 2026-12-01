@@ -1,0 +1,20 @@
+{
+  "name": "eezee-radius",
+  "version": "0.1.0",
+  "description": "Put home Wi-Fi devices on the right VLAN with FreeRADIUS MAC authentication and a small web UI.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cookie-session": "^2.1.1",
+    "express": "^5.3.0"
+  }
+}

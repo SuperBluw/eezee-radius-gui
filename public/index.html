@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>eezee-radius</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6fde'/%3E%3Cpath d='M9 19a10 10 0 0 1 14 0M6 15a14 14 0 0 1 20 0M12.5 22.5a5 5 0 0 1 7 0' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header id="header" class="header" hidden>
+      <div class="header-inner">
+        <a class="brand" href="#/devices">eezee-radius</a>
+        <nav class="nav">
+          <a href="#/devices" data-route="devices">Devices</a>
+          <a href="#/vlans" data-route="vlans">VLANs</a>
+          <a href="#/aps" data-route="aps">Access Points</a>
+        </nav>
+        <div class="header-actions">
+          <span id="status-pill" class="pill" title="Whether FreeRADIUS is running the latest saved changes"></span>
+          <button id="apply-btn" class="btn" type="button">Apply</button>
+          <button id="logout-btn" class="btn btn-quiet" type="button">Log out</button>
+        </div>
+      </div>
+    </header>
+    <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+    <main id="main" class="main"></main>
+    <dialog id="dialog" class="dialog"></dialog>
+    <noscript>eezee-radius needs JavaScript enabled.</noscript>
+  </body>
+</html>

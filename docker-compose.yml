@@ -1,0 +1,59 @@
+# eezee-radius: `docker compose up -d`, then open http://<this-host>:8080
+#
+# Two containers, one shared volume:
+#   freeradius  stock FreeRADIUS 3.2 image. A small supervisor script (mounted
+#               read-only) validates and installs the config the app generates.
+#   app         the web UI + API. Writes config to the shared volume; never
+#               handles RADIUS packets itself.
+
+name: eezee-radius
+
+services:
+  freeradius:
+    image: freeradius/freeradius-server:latest-3.2
+    entrypoint: ["/bin/sh", "/opt/eezee/supervisor.sh"]
+    ports:
+      - "1812:1812/udp" # authentication
+      - "1813:1813/udp" # accounting (not used by the MVP, but APs often expect it open)
+    volumes:
+      - ./freeradius/supervisor.sh:/opt/eezee/supervisor.sh:ro
+      - radius-shared:/shared
+    environment:
+      EEZEE_APP_UID: "1000" # the `node` user in the app image
+      # EEZEE_DEBUG=1 docker compose up -d freeradius  → log every request in detail
+      EEZEE_DEBUG: "${EEZEE_DEBUG:-0}"
+    networks:
+      radius:
+        ipv4_address: 172.29.0.2
+    restart: unless-stopped
+
+  app:
+    build: .
+    image: eezee-radius-app
+    ports:
+      - "8080:8080"
+    volumes:
+      - app-data:/data
+      - radius-shared:/shared
+    environment:
+      # Set to "true" if you put the UI behind an HTTPS reverse proxy.
+      COOKIE_SECURE: "false"
+    depends_on:
+      - freeradius
+    networks:
+      - radius
+    restart: unless-stopped
+
+volumes:
+  app-data: # eezee-radius.json: admin, VLANs, APs, devices, secrets
+  radius-shared: # generated config handed from app to FreeRADIUS
+
+networks:
+  radius:
+    name: eezee-radius
+    ipam:
+      config:
+        # Fixed so the test scripts (and you) know where requests come from:
+        # the Docker host appears as 172.29.0.1. Change it if it clashes with
+        # your LAN.
+        - subnet: 172.29.0.0/24

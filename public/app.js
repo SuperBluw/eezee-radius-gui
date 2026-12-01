@@ -1,0 +1,570 @@
+// eezee-radius web UI. Plain JS, no build step.
+//
+// The server is the source of truth: every view loads from the API and every
+// change is saved through it. Nothing is kept in localStorage. User-supplied
+// text is only ever inserted with textContent, never innerHTML.
+
+const $ = (sel) => document.querySelector(sel);
+
+/** Tiny element builder: h('td', { class: 'x', onclick }, 'text', childEl) */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+// ---- API --------------------------------------------------------------------
+
+class ApiError extends Error {
+  constructor(status, body) {
+    super(body?.error || `Request failed (${status})`);
+    this.status = status;
+    this.field = body?.field;
+  }
+}
+
+async function api(method, url, body) {
+  const opts = { method, headers: {}, credentials: 'same-origin' };
+  if (body !== undefined) {
+    opts.headers['content-type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { error: text };
+  }
+  if (res.status === 401 && url.startsWith('/api/')) {
+    showAuth();
+    throw new ApiError(401, data);
+  }
+  if (!res.ok) throw new ApiError(res.status, data);
+  if (data?.apply) showApplyResult(data.apply);
+  return data;
+}
+
+// ---- header: status pill, apply button, banner -------------------------------
+
+function showBanner(kind, title, detail) {
+  const banner = $('#banner');
+  banner.replaceChildren(
+    h(
+      'div',
+      { class: `banner-inner ${kind}` },
+      h('div', { class: 'banner-body' }, h('strong', {}, title), detail ? h('pre', {}, detail) : null),
+      h('button', { class: 'banner-close', type: 'button', 'aria-label': 'Dismiss', onclick: () => (banner.hidden = true) }, '×'),
+    ),
+  );
+  banner.hidden = false;
+  clearTimeout(showBanner.timer);
+  if (kind === 'ok') showBanner.timer = setTimeout(() => (banner.hidden = true), 4000);
+}
+
+function showApplyResult(apply) {
+  if (apply.ok) {
+    showBanner('ok', 'Saved and applied. FreeRADIUS is running the new config.');
+  } else {
+    const [first, ...rest] = (apply.message || 'Apply failed.').split('\n');
+    showBanner('err', `Saved, but not applied: ${first}`, rest.join('\n').trim() || null);
+  }
+  refreshStatus();
+}
+
+async function refreshStatus() {
+  const pill = $('#status-pill');
+  try {
+    const s = await api('GET', '/api/status');
+    if (s.revision === s.appliedRevision) {
+      pill.className = 'pill ok';
+      pill.textContent = 'Live';
+      pill.title = `FreeRADIUS is running the latest changes (applied ${new Date(s.appliedAt).toLocaleString()}).`;
+    } else if (s.lastApply && !s.lastApply.ok) {
+      pill.className = 'pill err';
+      pill.textContent = 'Not applied';
+      pill.title = 'The last apply failed. FreeRADIUS is still running the previous config.';
+    } else {
+      pill.className = 'pill pending';
+      pill.textContent = 'Not applied';
+      pill.title = 'There are saved changes that FreeRADIUS is not running yet. Click Apply.';
+    }
+  } catch {
+    pill.className = 'pill err';
+    pill.textContent = 'Unknown';
+  }
+}
+
+async function applyNow() {
+  const btn = $('#apply-btn');
+  btn.disabled = true;
+  btn.textContent = 'Applying…';
+  try {
+    await api('POST', '/api/apply', {});
+  } catch (err) {
+    showBanner('err', err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Apply';
+  }
+}
+
+// ---- dialog forms ------------------------------------------------------------
+
+/**
+ * Open a modal form. `fields` builds the inputs; `onSubmit(form)` saves and
+ * may throw ApiError, whose message (and field highlight) is shown inline.
+ */
+function openForm({ title, fields, submitLabel = 'Save', onSubmit }) {
+  const dialog = $('#dialog');
+  const error = h('div', { class: 'form-error', hidden: true });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, submitLabel);
+  const form = h(
+    'form',
+    { method: 'dialog', novalidate: true },
+    h('h2', {}, title),
+    error,
+    fields,
+    h(
+      'div',
+      { class: 'form-actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+      submit,
+    ),
+  );
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    form.querySelectorAll('.invalid').forEach((el) => el.classList.remove('invalid'));
+    error.hidden = true;
+    submit.disabled = true;
+    submit.textContent = 'Saving…';
+    try {
+      await onSubmit(form);
+      dialog.close();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      const input = err.field && form.elements[err.field];
+      if (input) {
+        input.classList.add('invalid');
+        input.focus();
+      }
+    } finally {
+      submit.disabled = false;
+      submit.textContent = submitLabel;
+    }
+  });
+  dialog.replaceChildren(form);
+  dialog.showModal();
+  form.querySelector('input, select')?.focus();
+}
+
+function field(label, input, hint) {
+  return h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('small', {}, hint) : null);
+}
+
+function confirmDelete(message, onConfirm) {
+  openForm({
+    title: 'Are you sure?',
+    fields: h('p', {}, message),
+    submitLabel: 'Delete',
+    onSubmit: onConfirm,
+  });
+}
+
+function emptyState(message, actionLabel, action) {
+  return h(
+    'div',
+    { class: 'empty' },
+    h('p', {}, message),
+    actionLabel ? h('button', { class: 'btn btn-primary', type: 'button', onclick: action }, actionLabel) : null,
+  );
+}
+
+function pageHead(title, actionLabel, action) {
+  return h(
+    'div',
+    { class: 'page-head' },
+    h('h1', {}, title),
+    actionLabel ? h('button', { class: 'btn btn-primary', type: 'button', onclick: action }, actionLabel) : null,
+  );
+}
+
+// ---- Devices ---------------------------------------------------------------
+
+async function devicesView() {
+  const [devices, vlans] = await Promise.all([api('GET', '/api/devices'), api('GET', '/api/vlans')]);
+  const vlanLabel = (id) => {
+    const v = vlans.find((x) => x.id === id);
+    return v ? `${v.id} · ${v.name}` : String(id);
+  };
+  const guest = vlans.find((v) => v.isGuest);
+
+  const edit = (device) => {
+    const mac = h('input', { type: 'text', name: 'mac', value: device?.mac ?? '', placeholder: 'aa:bb:cc:dd:ee:ff', autocomplete: 'off', spellcheck: 'false' });
+    const name = h('input', { type: 'text', name: 'name', value: device?.name ?? '', placeholder: 'Living room TV', maxlength: '64' });
+    const vlan = h(
+      'select',
+      { name: 'vlanId' },
+      vlans.map((v) => h('option', { value: v.id, selected: device ? v.id === device.vlanId : !v.isGuest && v === vlans.find((x) => !x.isGuest) }, `${v.id} · ${v.name}${v.isGuest ? ' (guest)' : ''}`)),
+    );
+    openForm({
+      title: device ? 'Edit device' : 'Add device',
+      fields: [
+        field('Name', name),
+        field('MAC address', mac, 'Any format: aa:bb:cc:dd:ee:ff, AA-BB-CC-DD-EE-FF or aabb.ccdd.eeff. Turn off "private/random MAC" for this network on the device, or the address will change.'),
+        field('VLAN', vlan),
+      ],
+      onSubmit: async () => {
+        const body = { name: name.value, mac: mac.value, vlanId: Number(vlan.value) };
+        if (device) await api('PUT', `/api/devices/${device.id}`, body);
+        else await api('POST', '/api/devices', body);
+        render();
+      },
+    });
+  };
+
+  if (vlans.length === 0) {
+    return [
+      pageHead('Devices'),
+      h('div', { class: 'card' }, emptyState('Before adding devices, create at least one VLAN. The first one you add becomes the guest VLAN for unknown devices.', 'Go to VLANs', () => (location.hash = '#/vlans'))),
+    ];
+  }
+
+  return [
+    pageHead('Devices', 'Add device', () => edit()),
+    h('p', { class: 'lede' }, `Known devices get their VLAN. Anything not listed here goes to the guest VLAN (${guest ? vlanLabel(guest.id) : 'none set'}).`),
+    h(
+      'div',
+      { class: 'card' },
+      devices.length === 0
+        ? emptyState('No devices yet.', 'Add your first device', () => edit())
+        : h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'MAC address'), h('th', {}, 'VLAN'), h('th', {}))),
+            h(
+              'tbody',
+              {},
+              devices.map((d) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', {}, d.name),
+                  h('td', { class: 'mono' }, d.mac),
+                  h('td', {}, vlanLabel(d.vlanId)),
+                  h(
+                    'td',
+                    { class: 'actions' },
+                    h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => edit(d) }, 'Edit'),
+                    h('button', { class: 'btn btn-small btn-quiet btn-danger', type: 'button', onclick: () => confirmDelete(`Delete "${d.name}" (${d.mac})? It will be treated as a guest the next time it connects.`, async () => { await api('DELETE', `/api/devices/${d.id}`); render(); }) }, 'Delete'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    ),
+  ];
+}
+
+// ---- VLANs -------------------------------------------------------------------
+
+async function vlansView() {
+  const vlans = await api('GET', '/api/vlans');
+
+  const edit = (vlan) => {
+    const id = h('input', { type: 'number', name: 'id', min: '1', max: '4094', value: vlan?.id ?? '', placeholder: '30' });
+    const name = h('input', { type: 'text', name: 'name', value: vlan?.name ?? '', placeholder: 'IoT', maxlength: '64' });
+    const guest = h('input', { type: 'checkbox', name: 'isGuest', checked: vlan ? vlan.isGuest : vlans.length === 0, disabled: vlan?.isGuest || vlans.length === 0 });
+    openForm({
+      title: vlan ? `Edit VLAN ${vlan.id}` : 'Add VLAN',
+      fields: [
+        field('VLAN ID', id, 'The 802.1Q VLAN number (1–4094), as configured on your router and switches.'),
+        field('Name', name),
+        h('label', { class: 'check field' }, guest, vlans.length === 0 ? 'Guest VLAN (your first VLAN is always the guest VLAN)' : 'Guest VLAN: unknown devices go here'),
+      ],
+      onSubmit: async () => {
+        const body = { id: id.value === '' ? null : Number(id.value), name: name.value };
+        if (guest.checked && !guest.disabled) body.isGuest = true;
+        if (vlan) await api('PUT', `/api/vlans/${vlan.id}`, body);
+        else await api('POST', '/api/vlans', body);
+        render();
+      },
+    });
+  };
+
+  const makeGuest = async (vlan) => {
+    try {
+      await api('PUT', `/api/vlans/${vlan.id}`, { isGuest: true });
+    } catch (err) {
+      showBanner('err', err.message);
+    }
+    render();
+  };
+
+  return [
+    pageHead('VLANs', 'Add VLAN', () => edit()),
+    h('p', { class: 'lede' }, 'The VLANs your router and switches already have. Exactly one is the Guest VLAN: any device that isn’t on the Devices page is put there.'),
+    h(
+      'div',
+      { class: 'card' },
+      vlans.length === 0
+        ? emptyState('No VLANs yet. Start with your guest VLAN.', 'Add guest VLAN', () => edit())
+        : h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, h('th', {}, 'ID'), h('th', {}, 'Name'), h('th', {}, 'Devices'), h('th', {}, 'Guest'), h('th', {}))),
+            h(
+              'tbody',
+              {},
+              vlans.map((v) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', { class: 'mono' }, v.id),
+                  h('td', {}, v.name),
+                  h('td', { class: 'muted' }, v.deviceCount),
+                  h(
+                    'td',
+                    {},
+                    h('input', { type: 'radio', name: 'guest', checked: v.isGuest, 'aria-label': `Make VLAN ${v.id} the guest VLAN`, onchange: () => makeGuest(v) }),
+                  ),
+                  h(
+                    'td',
+                    { class: 'actions' },
+                    h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => edit(v) }, 'Edit'),
+                    h(
+                      'button',
+                      {
+                        class: 'btn btn-small btn-quiet btn-danger',
+                        type: 'button',
+                        disabled: v.isGuest || v.deviceCount > 0,
+                        title: v.isGuest ? 'The guest VLAN can’t be deleted. Make another VLAN the guest first.' : v.deviceCount > 0 ? 'Move this VLAN’s devices first.' : null,
+                        onclick: () => confirmDelete(`Delete VLAN ${v.id} (${v.name})?`, async () => { await api('DELETE', `/api/vlans/${v.id}`); render(); }),
+                      },
+                      'Delete',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    ),
+  ];
+}
+
+// ---- Access points -----------------------------------------------------------
+
+function generateSecret() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
+function secretCell(secret) {
+  const text = h('span', { class: 'mono' }, '••••••••');
+  let shown = false;
+  const toggle = h('button', { class: 'btn btn-small btn-quiet', type: 'button' }, 'Show');
+  toggle.addEventListener('click', () => {
+    shown = !shown;
+    text.textContent = shown ? secret : '••••••••';
+    toggle.textContent = shown ? 'Hide' : 'Show';
+  });
+  return h('span', { class: 'secret' }, text, toggle);
+}
+
+async function apsView() {
+  const clients = await api('GET', '/api/clients');
+
+  const edit = (client) => {
+    const name = h('input', { type: 'text', name: 'name', value: client?.name ?? '', placeholder: 'Living room AP', maxlength: '64' });
+    const ipaddr = h('input', { type: 'text', name: 'ipaddr', value: client?.ipaddr ?? '', placeholder: '192.168.1.10 or 192.168.1.0/24', autocomplete: 'off', spellcheck: 'false' });
+    const secret = h('input', { type: 'text', name: 'secret', value: client?.secret ?? generateSecret(), autocomplete: 'off', spellcheck: 'false' });
+    openForm({
+      title: client ? 'Edit access point' : 'Add access point',
+      fields: [
+        field('Name', name),
+        field('IP address or subnet', ipaddr, 'The address the AP sends RADIUS requests from. Use a subnet to cover several APs that share a secret.'),
+        field(
+          'Shared secret',
+          h('div', { class: 'row' }, secret, h('button', { class: 'btn', type: 'button', onclick: () => (secret.value = generateSecret()) }, 'Generate')),
+          '8–64 characters, no spaces, quotes or backslashes. Enter the same secret on the AP.',
+        ),
+      ],
+      onSubmit: async () => {
+        const body = { name: name.value, ipaddr: ipaddr.value, secret: secret.value };
+        if (client) await api('PUT', `/api/clients/${client.id}`, body);
+        else await api('POST', '/api/clients', body);
+        render();
+      },
+    });
+  };
+
+  // The address the browser used is usually also what the APs should use,
+  // unless the UI was opened on the server itself.
+  const host = location.hostname;
+  const isLocal = host === 'localhost' || host === '::1' || host === '[::1]' || host.startsWith('127.');
+  const server = isLocal ? 'the LAN IP address of the machine running eezee-radius' : host;
+
+  return [
+    pageHead('Access Points', 'Add access point', () => edit()),
+    h('p', { class: 'lede' }, 'Access points and switches allowed to ask this server which VLAN a device belongs on. Requests from anywhere else are ignored.'),
+    h(
+      'div',
+      { class: 'card' },
+      clients.length === 0
+        ? emptyState('No access points yet.', 'Add your first access point', () => edit())
+        : h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'IP / subnet'), h('th', { class: 'hide-sm' }, 'Shared secret'), h('th', {}))),
+            h(
+              'tbody',
+              {},
+              clients.map((c) =>
+                h(
+                  'tr',
+                  {},
+                  h('td', {}, c.name),
+                  h('td', { class: 'mono' }, c.ipaddr),
+                  h('td', { class: 'hide-sm' }, secretCell(c.secret)),
+                  h(
+                    'td',
+                    { class: 'actions' },
+                    h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => edit(c) }, 'Edit'),
+                    h('button', { class: 'btn btn-small btn-quiet btn-danger', type: 'button', onclick: () => confirmDelete(`Delete "${c.name}"? FreeRADIUS will stop answering requests from ${c.ipaddr}.`, async () => { await api('DELETE', `/api/clients/${c.id}`); render(); }) }, 'Delete'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    ),
+    h(
+      'div',
+      { class: 'card card-pad howto' },
+      h('h2', {}, 'How to configure your access point'),
+      h('p', { class: 'muted' }, 'On each AP or SSID, turn on RADIUS MAC authentication with dynamic VLAN assignment and point it at this server:'),
+      h(
+        'dl',
+        {},
+        h('dt', {}, 'RADIUS server'),
+        h('dd', { class: isLocal ? null : 'mono' }, server),
+        h('dt', {}, 'Auth port'),
+        h('dd', { class: 'mono' }, '1812 (UDP)'),
+        h('dt', {}, 'Shared secret'),
+        h('dd', {}, 'the secret you set above for that AP'),
+      ),
+      h(
+        'ol',
+        {},
+        h('li', {}, h('strong', {}, 'UniFi: '), 'add a RADIUS profile with this server, port 1812 and the secret, and enable RADIUS-assigned VLANs for wireless. Then turn on "RADIUS MAC Authentication" on the WiFi network and pick that profile. Any MAC format works.'),
+        h('li', {}, h('strong', {}, 'OpenWrt / hostapd: '), 'set macaddr_acl=2, the auth_server_* settings and dynamic_vlan. See docs/ap-setup.md in the repo for an example.'),
+        h('li', {}, 'Every VLAN you use must already exist on your router and be tagged on the switch port the AP is plugged into.'),
+        h('li', {}, 'Devices pick up a VLAN change the next time they reconnect to Wi-Fi.'),
+      ),
+    ),
+  ];
+}
+
+// ---- login / first-run setup ----------------------------------------------------
+
+function authView(setupRequired) {
+  const username = h('input', { type: 'text', name: 'username', autocomplete: 'username', value: setupRequired ? 'admin' : '' });
+  const password = h('input', { type: 'password', name: 'password', autocomplete: setupRequired ? 'new-password' : 'current-password' });
+  const confirm = setupRequired ? h('input', { type: 'password', name: 'confirm', autocomplete: 'new-password' }) : null;
+  const error = h('div', { class: 'form-error', hidden: true });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, setupRequired ? 'Create admin account' : 'Log in');
+
+  const form = h(
+    'form',
+    { class: 'card auth-card', novalidate: true },
+    h('h1', {}, setupRequired ? 'Welcome to eezee-radius' : 'Log in'),
+    h('p', {}, setupRequired ? 'Create the admin account. You’ll use it to log in from now on.' : 'eezee-radius admin'),
+    error,
+    field('Username', username),
+    field('Password', password, setupRequired ? 'At least 8 characters.' : null),
+    confirm ? field('Confirm password', confirm) : null,
+    h('div', { class: 'form-actions' }, submit),
+  );
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.hidden = true;
+    if (confirm && confirm.value !== password.value) {
+      error.textContent = 'Passwords don’t match.';
+      error.hidden = false;
+      return;
+    }
+    submit.disabled = true;
+    try {
+      await api('POST', setupRequired ? '/setup' : '/login', { username: username.value, password: password.value });
+      if (!location.hash || location.hash === '#/login') location.hash = '#/devices';
+      start();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      password.value = '';
+      password.focus();
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  setTimeout(() => (setupRequired ? password : username).focus());
+  return h('div', { class: 'auth-wrap' }, form);
+}
+
+async function showAuth() {
+  const session = await fetch('/session', { credentials: 'same-origin' }).then((r) => r.json());
+  $('#header').hidden = true;
+  $('#banner').hidden = true;
+  if ($('#dialog').open) $('#dialog').close();
+  $('#main').replaceChildren(authView(session.setupRequired));
+}
+
+// ---- router ------------------------------------------------------------------
+
+const routes = { devices: devicesView, vlans: vlansView, aps: apsView };
+
+async function render() {
+  const route = location.hash.replace(/^#\//, '') || 'devices';
+  const view = routes[route] ?? devicesView;
+  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route));
+  try {
+    const content = await view();
+    $('#main').replaceChildren(...content);
+  } catch (err) {
+    if (err.status === 401) return; // showAuth() already took over
+    $('#main').replaceChildren(h('div', { class: 'card' }, emptyState(`Couldn’t load this page: ${err.message}`, 'Retry', render)));
+  }
+}
+
+async function start() {
+  const session = await fetch('/session', { credentials: 'same-origin' }).then((r) => r.json());
+  if (!session.authenticated) return showAuth();
+  $('#header').hidden = false;
+  await render();
+  refreshStatus();
+}
+
+$('#apply-btn').addEventListener('click', applyNow);
+$('#logout-btn').addEventListener('click', async () => {
+  await api('POST', '/logout', {});
+  showAuth();
+});
+window.addEventListener('hashchange', () => {
+  if (!$('#header').hidden) render();
+});
+
+start();
