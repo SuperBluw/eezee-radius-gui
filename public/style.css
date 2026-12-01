@@ -214,3 +214,12 @@ td select { min-width: 190px; }
   th, td { padding: 8px 10px; }
   .hide-sm { display: none; }
 }
+
+/* ---- "Seen on Wi-Fi, not registered" (Devices page) ---- */
+.card.unregistered { margin-bottom: 20px; border-color: var(--warn); }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 14px 16px 6px; }
+.card-head h2 { margin: 0; }
+.card-foot { padding: 8px 16px; text-align: center; }
+.card.unregistered tr:last-child td { border-bottom: none; }
+td.actions .btn + .btn { margin-left: 4px; }
+dialog .notice { margin: 0 0 12px; }

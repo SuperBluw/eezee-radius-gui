@@ -13,7 +13,7 @@ import { hashPassword, verifyPassword, LoginLimiter } from './auth.js';
 import { renderAll } from './render.js';
 import { UnifiService, unifiRouter } from './unifi-routes.js';
 import { EventLog } from './event-log.js';
-import { readRadiusEvents, summarize } from './radius-log.js';
+import { readRadiusEvents, summarize, unregisteredDevices } from './radius-log.js';
 import {
   ValidationError,
   normalizeMac,
@@ -378,6 +378,13 @@ export function createApp({ store, applier, secureCookies = false, logsDir = nul
     const clash = draft.devices.find((d) => d.mac === mac && d.id !== exceptId);
     if (clash) throw new HttpError(409, `${macToDisplay(mac)} is already registered as "${clash.name}".`, 'mac');
   };
+
+  // Devices FreeRADIUS recently put on the guest VLAN that aren't registered,
+  // so they can be registered with one click. Empty in dry-run mode.
+  api.get('/devices/unregistered', async (req, res) => {
+    const devices = logsDir ? unregisteredDevices(await readRadiusEvents(logsDir, store.snapshot(), { limit: 5000 })) : [];
+    res.json({ available: Boolean(logsDir), fetchedAt: new Date().toISOString(), devices });
+  });
 
   api.get('/devices', (req, res) => {
     res.json(

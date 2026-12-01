@@ -290,3 +290,27 @@ export function summarize(events, state) {
   }
   return { hints, lastRequestAt: requests[0].time };
 }
+
+/**
+ * Devices that FreeRADIUS let on as guests but that aren't registered, one
+ * entry per MAC, most recently seen first. Built from explained events (see
+ * `explain`), so a MAC drops off the list as soon as it's registered.
+ * EAP attempts are left out: registering those devices wouldn't help.
+ */
+export function unregisteredDevices(events) {
+  const byMac = new Map();
+  for (const e of events) {
+    if (e.kind !== 'accept' || e.eap || !e.mac || e.deviceName) continue;
+    const seen = byMac.get(e.mac);
+    if (seen) {
+      seen.count += 1;
+      if (e.time < seen.firstSeen) seen.firstSeen = e.time;
+      if (e.time > seen.lastSeen) Object.assign(seen, latest(e));
+    } else {
+      byMac.set(e.mac, { mac: e.mac, randomMac: /^.[26ae]/i.test(e.mac), count: 1, firstSeen: e.time, ...latest(e) });
+    }
+  }
+  return [...byMac.values()].sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : a.lastSeen > b.lastSeen ? -1 : 0));
+}
+
+const latest = (e) => ({ lastSeen: e.time, vlan: e.vlan, apName: e.apName, srcIp: e.srcIp, ssid: e.ssid, nasId: e.nasId });
