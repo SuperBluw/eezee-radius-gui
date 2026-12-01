@@ -37,8 +37,9 @@ function settingsView(s, lastTest) {
 
 /** Holds one logged-in UniFi client per saved settings, to avoid logging in on every request. */
 export class UnifiService {
-  constructor(store) {
+  constructor(store, eventLog = null) {
     this.store = store;
+    this.eventLog = eventLog;
     this.cached = null; // { key, client }
     this.lastTest = null;
   }
@@ -65,6 +66,8 @@ export class UnifiService {
     if (!s) return null;
     const result = await testConnection(s);
     this.lastTest = { ...result, at: new Date().toISOString() };
+    if (result.ok) this.eventLog?.add('ok', `Connected to UniFi (${s.url}, site “${s.site}”)`);
+    else this.eventLog?.add('warn', `UniFi connection test failed (${s.url})`, result.error);
     if (result.ok && result.controllerType !== s.controllerType) {
       this.store.update((draft) => {
         if (draft.unifi) draft.unifi.controllerType = result.controllerType;
@@ -129,6 +132,7 @@ export function unifiRouter({ store, unifi }) {
       return await fn(client);
     } catch (err) {
       if (!(err instanceof UnifiError)) throw err;
+      unifi.eventLog?.add('warn', 'Couldn’t read from UniFi', err.message);
       return res.status(502).json({ error: err.message, code: err.code });
     }
   };

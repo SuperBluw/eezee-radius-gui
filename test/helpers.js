@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { Store } from '../src/store.js';
+import { EventLog } from '../src/event-log.js';
 
 /** Records every apply and returns a configurable result. */
 export class FakeApplier {
@@ -20,11 +21,12 @@ export class FakeApplier {
   }
 }
 
-export async function startServer() {
+export async function startServer({ logsDir = null } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eezee-test-'));
   const store = new Store(dataDir);
   const applier = new FakeApplier();
-  const app = createApp({ store, applier });
+  const eventLog = new EventLog({ print: false });
+  const app = createApp({ store, applier, logsDir, eventLog });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -49,6 +51,7 @@ export async function startServer() {
     req,
     store,
     applier,
+    eventLog,
     dataDir,
     base,
     clearCookie: () => (cookie = ''),
@@ -57,8 +60,8 @@ export async function startServer() {
 }
 
 /** A server with the admin account already created and logged in. */
-export async function loggedIn() {
-  const t = await startServer();
+export async function loggedIn(opts) {
+  const t = await startServer(opts);
   const res = await t.req('POST', '/setup', { username: 'admin', password: 'correct horse' });
   if (res.status !== 201) throw new Error('setup failed');
   return t;

@@ -187,6 +187,12 @@ td select { min-width: 190px; }
 .reason { max-width: 320px; margin-top: 4px; }
 @media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
 
+/* ---- logs ---- */
+.nowrap { white-space: nowrap; }
+.reason-wide { margin-top: 4px; max-width: 640px; }
+.toolbar .check { white-space: nowrap; color: var(--muted); }
+.notice + .notice { margin-top: -10px; }
+
 /* ---- login ---- */
 .auth-wrap { min-height: 80vh; display: grid; place-items: center; }
 .auth-card { width: min(380px, 100%); padding: 28px; }

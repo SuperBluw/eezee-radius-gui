@@ -12,6 +12,8 @@ import cookieSession from 'cookie-session';
 import { hashPassword, verifyPassword, LoginLimiter } from './auth.js';
 import { renderAll } from './render.js';
 import { UnifiService, unifiRouter } from './unifi-routes.js';
+import { EventLog } from './event-log.js';
+import { readRadiusEvents, summarize } from './radius-log.js';
 import {
   ValidationError,
   normalizeMac,
@@ -36,9 +38,10 @@ class HttpError extends Error {
 
 /** Runs applies one at a time; each one renders the latest saved state. */
 class ApplyService {
-  constructor(store, applier) {
+  constructor(store, applier, eventLog) {
     this.store = store;
     this.applier = applier;
+    this.eventLog = eventLog;
     this.queue = Promise.resolve();
     this.last = null; // { ok, message, at, revision }
   }
@@ -61,6 +64,8 @@ class ApplyService {
       result = { ok: false, message: err.message };
     }
     this.last = { ...result, at, revision: state.revision };
+    if (result.ok) this.eventLog.add('ok', 'Config applied: FreeRADIUS restarted with the latest changes');
+    else this.eventLog.add('error', 'Config not applied: FreeRADIUS is still running the previous config', result.message);
     if (result.ok) {
       this.store.update((draft) => {
         draft.applied = { revision: state.revision, at };
@@ -91,12 +96,14 @@ function parseId(raw) {
  * @param {import('./store.js').Store} opts.store
  * @param {{apply(files): Promise<{ok:boolean,message:string}>}} opts.applier
  * @param {boolean} [opts.secureCookies]
+ * @param {string|null} [opts.logsDir]  FreeRADIUS logs on the shared volume (null in dry-run mode)
+ * @param {EventLog} [opts.eventLog]
  */
-export function createApp({ store, applier, secureCookies = false }) {
+export function createApp({ store, applier, secureCookies = false, logsDir = null, eventLog = new EventLog() }) {
   const app = express();
   const limiter = new LoginLimiter();
-  const applyService = new ApplyService(store, applier);
-  const unifi = new UnifiService(store);
+  const applyService = new ApplyService(store, applier, eventLog);
+  const unifi = new UnifiService(store, eventLog);
 
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -164,6 +171,7 @@ export function createApp({ store, applier, secureCookies = false }) {
       if (draft.admin) throw new HttpError(409, 'An admin account already exists.');
       draft.admin = { username, passwordHash };
     }, { bumpRevision: false });
+    eventLog.add('info', `Admin account “${username}” created`);
     req.session = { u: username };
     res.status(201).json({ authenticated: true, username });
   });
@@ -171,6 +179,7 @@ export function createApp({ store, applier, secureCookies = false }) {
   app.post('/login', async (req, res) => {
     const key = req.ip ?? 'unknown';
     if (limiter.isBlocked(key)) {
+      eventLog.add('warn', `Login blocked for ${key}: too many failed attempts`);
       throw new HttpError(429, 'Too many failed logins. Try again in 15 minutes.');
     }
     const admin = store.state.admin;
@@ -183,6 +192,7 @@ export function createApp({ store, applier, secureCookies = false }) {
       (await verifyPassword(password, admin.passwordHash));
     if (!ok) {
       limiter.recordFailure(key);
+      eventLog.add('warn', `Failed admin login from ${key}`);
       throw new HttpError(401, 'Wrong username or password.');
     }
     limiter.reset(key);
@@ -214,6 +224,21 @@ export function createApp({ store, applier, secureCookies = false }) {
       appliedRevision: s.applied?.revision ?? null,
       appliedAt: s.applied?.at ?? null,
       lastApply: applyService.last,
+    });
+  });
+
+  // RADIUS requests and app events, newest first, with explanations.
+  api.get('/logs', async (req, res) => {
+    const state = store.snapshot();
+    const radius = logsDir ? await readRadiusEvents(logsDir, state) : [];
+    const events = [...radius, ...eventLog.list()]
+      .sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))
+      .slice(0, 400);
+    res.json({
+      fetchedAt: new Date().toISOString(),
+      radiusAvailable: Boolean(logsDir),
+      ...(logsDir ? summarize(radius, state) : { hints: [], lastRequestAt: null }),
+      events,
     });
   });
 

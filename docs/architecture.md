@@ -36,6 +36,7 @@ FreeRADIUS never reads the app's data. It only reads files the app generated.
 | [`src/app.js`](../src/app.js) | Express app: session/login, REST API, static UI, security headers. |
 | [`src/auth.js`](../src/auth.js) | scrypt password hashing and a login rate limiter. |
 | [`src/cli.js`](../src/cli.js) | `reset-admin` recovery command. |
+| [`src/radius-log.js`](../src/radius-log.js), [`src/event-log.js`](../src/event-log.js) | The Logs page: reads FreeRADIUS's logs from the shared volume, explains each event, and keeps the app's own events in memory. See [Logs](#logs). |
 | [`src/unifi.js`](../src/unifi.js), [`src/unifi-routes.js`](../src/unifi-routes.js) | Optional read-only UniFi controller integration. See [unifi.md](unifi.md). |
 | [`public/`](../public) | The UI: plain HTML/CSS/JS, no build step. |
 | [`freeradius/supervisor.sh`](../freeradius/supervisor.sh) | Entrypoint for the FreeRADIUS container: runs the server and handles apply requests. |
@@ -159,6 +160,33 @@ Design choices:
 - **"Live" indicator.** The app records which data revision FreeRADIUS last
   accepted. The header pill shows **Live** when that matches the saved data,
   and **Not applied** otherwise.
+
+## Logs
+
+The supervisor sets up two logs on the shared volume (`/shared/logs/`, owned
+by the `freerad` user, readable by the app):
+
+- **`radius.log`**: the FreeRADIUS server log (`-l` points here instead of
+  stdout; a background `tail -F` echoes it to `docker compose logs`). The app
+  reads it for events that never reach the virtual server: requests from
+  unregistered addresses (`unknown client`), wrong shared secrets
+  (`invalid Message-Authenticator`), errors and restarts. `auth = yes` is
+  turned on in `radiusd.conf` so each request also gets an `Auth:` line.
+- **`radius-events.jsonl`**: one JSON line per Access-Accept, -Reject and
+  -Challenge, written by a `linelog` module (`mods-enabled/eezee_log`) called
+  at the start of `post-auth`, `Post-Auth-Type REJECT` and
+  `Post-Auth-Type Challenge`. Every value that comes from the AP or device
+  (Calling-Station-Id, User-Name, Called-Station-Id, NAS-Identifier) is
+  hex-encoded, so nothing a device sends can break the JSON. The app decodes
+  and sanitises them.
+
+Both are rotated at 5 MB (copied to `.1`, then truncated in place). The app
+reads only the last 512 KB of each, so the Logs page stays fast. In debug mode
+(`EEZEE_DEBUG=1`) the server log goes to stdout instead of `radius.log`, but
+the event log is still written.
+
+The app's own events (applies, logins, UniFi errors) live in memory (last
+300) and are printed to stdout with timestamps.
 
 ## Security
 

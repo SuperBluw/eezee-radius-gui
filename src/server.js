@@ -24,7 +24,12 @@ const applier = sharedDir
   ? new SharedDirApplier({ dir: sharedDir, timeoutMs: Number(process.env.EEZEE_APPLY_TIMEOUT ?? 30) * 1000 })
   : new DryRunApplier({ dir: path.join(dataDir, 'generated') });
 
-const app = createApp({ store, applier, secureCookies: process.env.COOKIE_SECURE === 'true' });
+const app = createApp({
+  store,
+  applier,
+  secureCookies: process.env.COOKIE_SECURE === 'true',
+  logsDir: sharedDir ? path.join(sharedDir, 'logs') : null,
+});
 
 const server = app.listen(port, () => {
   console.log(`eezee-radius listening on http://0.0.0.0:${port}`);

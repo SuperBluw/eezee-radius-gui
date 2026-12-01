@@ -217,12 +217,25 @@ See **[docs/unifi.md](docs/unifi.md)** for setup, the account to create, and how
 
 ## Day-to-day operations
 
-**Logs**
+**Logs.** The **Logs** page in the web UI shows every Wi-Fi request FreeRADIUS
+received, live, with a plain-English explanation of each one:
+
+- accepted, and onto which VLAN
+- ignored because the AP's address isn't registered
+- dropped because of a wrong shared secret
+- a WPA-Enterprise (802.1X) attempt, which eezee-radius doesn't support
+
+It also shows the app's own events: config applied or rejected, failed logins
+and UniFi errors. If a device can't join Wi-Fi, open Logs and try to connect
+it. The [troubleshooting table](docs/ap-setup.md#troubleshooting) maps each
+entry to a fix.
+
+From the command line:
 
 ```sh
 docker compose logs -f app
 docker compose logs -f freeradius
-EEZEE_DEBUG=1 docker compose up -d freeradius   # freeradius -X: every request in detail
+EEZEE_DEBUG=1 docker compose up -d freeradius   # freeradius -X: every request in full detail
 docker compose up -d freeradius                 # back to normal
 ```
 
@@ -343,6 +356,8 @@ src/
   applier.js     hand-off to the FreeRADIUS container
   auth.js        scrypt hashing, login rate limiting
   cli.js         reset-admin
+  radius-log.js  reads and explains FreeRADIUS's logs for the Logs page
+  event-log.js   the app's own events (applies, logins, UniFi errors)
   unifi.js       UniFi controller API client (TLS pinning, login, reads)
   unifi-routes.js  /api/unifi/* endpoints
   unifi-clients.js merge UniFi client lists with registered devices
@@ -372,6 +387,7 @@ All `/api/*` routes need a logged-in session. All POST/PUT requests must be
 | `GET/POST /api/devices`, `PUT/DELETE /api/devices/:id` | Devices |
 | `POST /api/apply` | Render → `freeradius -XC` → restart |
 | `GET /api/status` | Saved vs applied revision, last apply result |
+| `GET /api/logs` | Recent RADIUS requests and app events, newest first, each with `level`, `title` and `hint`, plus overall `hints` |
 | `POST /api/devices/bulk` | Register, re-assign or unregister many devices with one apply |
 | `/api/unifi/*` | UniFi integration: see [docs/unifi.md](docs/unifi.md#eezee-radius-api) |
 

@@ -527,6 +527,7 @@ function authView(setupRequired) {
 
 async function showAuth() {
   const session = await fetch('/session', { credentials: 'same-origin' }).then((r) => r.json());
+  clearInterval(pageTimer);
   $('#header').hidden = true;
   $('#banner').hidden = true;
   if ($('#dialog').open) $('#dialog').close();
@@ -960,12 +961,133 @@ async function unifiCheckView() {
   ];
 }
 
+// ---- Logs ---------------------------------------------------------------------------
+
+const LOG_LEVEL = { ok: ['ok', 'OK'], info: ['muted', 'Info'], warn: ['pending', 'Check'], error: ['err', 'Problem'] };
+
+function logTime(iso) {
+  const d = new Date(iso);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? d.toLocaleTimeString() : d.toLocaleString();
+}
+
+async function logsView() {
+  let data = await api('GET', '/api/logs');
+  let filter = 'all';
+  let query = '';
+
+  const hintsBox = h('div');
+  const tbody = h('tbody');
+  const meta = h('span', { class: 'muted' });
+
+  const matches = (e) => {
+    if (filter === 'problems' && !(e.level === 'warn' || e.level === 'error')) return false;
+    if (filter === 'radius' && e.source !== 'radius') return false;
+    if (filter === 'app' && e.source !== 'app') return false;
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return [e.title, e.hint, e.mac, e.srcIp, e.apName, e.deviceName, e.ssid, e.nasId, e.userName].some((v) => v && String(v).toLowerCase().includes(q));
+  };
+
+  const details = (e) => {
+    if (e.source !== 'radius') return null;
+    const parts = [];
+    if (e.mac) parts.push(`MAC ${e.mac}`);
+    else if (e.callingStationId) parts.push(`Calling-Station-Id “${e.callingStationId}”`);
+    if (e.srcIp) parts.push(`from ${e.apName ? `${e.apName} (${e.srcIp})` : e.srcIp}`);
+    if (e.ssid) parts.push(`SSID “${e.ssid}”`);
+    if (e.nasId) parts.push(`AP ${e.nasId}`);
+    return parts.length ? h('div', { class: 'muted small mono-ish' }, parts.join(' · ')) : null;
+  };
+
+  const row = (e) => {
+    const [cls, label] = LOG_LEVEL[e.level] ?? LOG_LEVEL.info;
+    return h(
+      'tr',
+      {},
+      h('td', { class: 'nowrap muted small' }, logTime(e.time)),
+      h('td', {}, h('span', { class: `pill ${cls}` }, label)),
+      h('td', { class: 'hide-sm muted small' }, e.source === 'radius' ? 'RADIUS' : 'App'),
+      h('td', {}, h('div', {}, e.title ?? e.kind), details(e), e.hint ? h('div', { class: 'muted small reason-wide' }, e.hint) : null),
+    );
+  };
+
+  function paint() {
+    hintsBox.replaceChildren(
+      ...(data.radiusAvailable
+        ? data.hints.map((hint) => h('div', { class: `notice ${hint.level === 'error' ? 'err' : 'warn'}` }, hint.text))
+        : [h('div', { class: 'notice warn' }, 'RADIUS logs aren’t available: the app is running without FreeRADIUS (dry-run mode). Only app events are shown.')]),
+    );
+    const visible = data.events.filter(matches);
+    tbody.replaceChildren(
+      ...(visible.length ? visible.map(row) : [h('tr', {}, h('td', { colspan: '4', class: 'empty' }, data.events.length ? 'Nothing matches.' : 'No events yet.'))]),
+    );
+    meta.textContent = `${data.lastRequestAt ? `Last Wi-Fi request ${timeAgo(data.lastRequestAt)}` : 'No Wi-Fi requests yet'} · updated ${new Date(data.fetchedAt).toLocaleTimeString()}`;
+  }
+
+  async function refresh() {
+    try {
+      data = await api('GET', '/api/logs');
+      paint();
+    } catch (err) {
+      if (err.status !== 401) meta.textContent = `Couldn’t refresh: ${err.message}`;
+    }
+  }
+
+  const search = h('input', { type: 'text', placeholder: 'Search MAC, IP, device, AP…', 'aria-label': 'Search logs' });
+  search.addEventListener('input', () => {
+    query = search.value.trim();
+    paint();
+  });
+  const select = h(
+    'select',
+    { 'aria-label': 'Filter logs' },
+    h('option', { value: 'all' }, 'Everything'),
+    h('option', { value: 'problems' }, 'Problems only'),
+    h('option', { value: 'radius' }, 'Wi-Fi requests (RADIUS)'),
+    h('option', { value: 'app' }, 'App events'),
+  );
+  select.addEventListener('change', () => {
+    filter = select.value;
+    paint();
+  });
+  const auto = h('input', { type: 'checkbox', checked: true });
+  setPageTimer(() => auto.checked && refresh(), 5000);
+
+  paint();
+  return [
+    pageHead('Logs'),
+    h(
+      'p',
+      { class: 'lede' },
+      'What FreeRADIUS saw when devices tried to join Wi-Fi, and what eezee-radius did. Try connecting a device and watch for its line here; each entry explains what it means.',
+    ),
+    hintsBox,
+    h('div', { class: 'toolbar' }, search, select, h('label', { class: 'check' }, auto, 'Auto-refresh'), h('button', { class: 'btn', type: 'button', onclick: refresh }, 'Refresh')),
+    h('div', { class: 'toolbar-meta' }, meta),
+    h(
+      'div',
+      { class: 'card' },
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, ''), h('th', { class: 'hide-sm' }, 'Source'), h('th', {}, 'Event'))), tbody),
+    ),
+  ];
+}
+
+// A page can run one repeating timer (e.g. auto-refresh); it stops when you
+// navigate away.
+let pageTimer = null;
+function setPageTimer(fn, ms) {
+  clearInterval(pageTimer);
+  pageTimer = setInterval(fn, ms);
+}
+
 // ---- router ------------------------------------------------------------------
 
 const routes = {
   devices: devicesView,
   vlans: vlansView,
   aps: apsView,
+  logs: logsView,
   unifi: unifiClientsView,
   'unifi/clients': unifiClientsView,
   'unifi/check': unifiCheckView,
@@ -976,6 +1098,7 @@ async function render() {
   const route = location.hash.replace(/^#\//, '') || 'devices';
   const view = routes[route] ?? devicesView;
   const section = route.split('/')[0];
+  clearInterval(pageTimer);
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === section));
   try {
     const content = await view();
