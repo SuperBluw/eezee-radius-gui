@@ -85,13 +85,17 @@ to clients that are online now or not registered yet.
 
 ### Private (randomized) MAC addresses
 
-Phones and laptops use a different, random MAC per Wi-Fi network by default,
-and can rotate it. A device registered under a random MAC can drop back to
-the guest VLAN when the MAC changes. eezee-radius marks these (the "locally
-administered" bit is set: the second hex digit is 2, 6, A or E). For devices
-you want on a specific VLAN, turn off "Private Wi-Fi address" (iOS), "Use
-randomized MAC" (Android) or "Random hardware addresses" (Windows) for your
-network first, then register the real MAC.
+Phones and laptops use a different, random MAC per Wi-Fi network by default.
+eezee-radius marks these with a **private** tag everywhere a MAC is shown (the
+"locally administered" bit is set: the second hex digit is 2, 6, A or E);
+click the tag for per-device steps.
+
+A private MAC that stays *fixed* for your network can be registered like any
+other. The problem is devices that *rotate* it: they come back with a new
+address and land on the guest VLAN. For those, set the private address to
+"Fixed" or "Off" for your network (iOS/macOS: Private Wi-Fi address / Rotate
+Wi-Fi Address, Android: "Use device MAC", Windows: "Random hardware
+addresses"), reconnect, then register the address it uses.
 
 ## VLAN check: is each device on the right VLAN?
 

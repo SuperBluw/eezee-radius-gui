@@ -29,10 +29,13 @@ MAC authentication", "MAC-based authentication" or "dynamic VLAN".
    `192.168.1.0/24` to cover several APs with one secret.
 3. **Set the RADIUS server on the AP** to the LAN IP of the machine running
    eezee-radius, port **1812**, with the same secret.
-4. **Turn off private/random MAC addresses** for this network on phones and
-   laptops you register (iOS: "Private Wi-Fi Address", Android: "MAC address
-   type → Use device MAC", Windows: "Random hardware addresses"). Otherwise the
-   device shows up with a different MAC and lands on the guest VLAN.
+4. **Stop phones and laptops rotating their MAC** for this network. A
+   private MAC that stays *fixed* is fine, but a *rotating* one makes the
+   device look new and it lands on the guest VLAN. iOS 18+: "Rotate Wi-Fi
+   Address" off (or Private Wi-Fi Address: Fixed/Off); macOS 15+: Private
+   Wi-Fi address Fixed/Off; Android: Privacy → "Use device MAC"; Windows:
+   "Random hardware addresses" off. Click any **private** tag in the app for
+   the full steps.
 
 ## UniFi
 

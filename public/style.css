@@ -223,3 +223,19 @@ td select { min-width: 190px; }
 .card.unregistered tr:last-child td { border-bottom: none; }
 td.actions .btn + .btn { margin-left: 4px; }
 dialog .notice { margin: 0 0 12px; }
+
+/* ---- private MAC tag + help dialog ---- */
+.tag-button { border: none; cursor: pointer; font: inherit; font-size: 12px; line-height: inherit; }
+.tag-button:hover { text-decoration: underline; }
+.tag-button:focus-visible { outline: 2px solid var(--warn); outline-offset: 1px; }
+.help { max-width: 560px; }
+.help h2 { margin-top: 0; }
+.help p { margin: 0 0 12px; }
+.help-steps { margin: 0 0 16px; }
+.help-steps dt { font-weight: 600; margin-top: 10px; }
+.help-steps dd { margin: 2px 0 0; color: var(--muted); }
+
+/* ---- footer ---- */
+.footer { text-align: center; color: var(--muted); font-size: 13px; padding: 8px 16px 32px; }
+.footer a { color: inherit; }
+.notice a { color: inherit; font-weight: 600; }

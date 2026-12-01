@@ -87,6 +87,8 @@ async function refreshStatus() {
   const pill = $('#status-pill');
   try {
     const s = await api('GET', '/api/status');
+    $('#version').textContent = s.version ? `v${s.version}` : '';
+    $('#footer').hidden = false;
     if (s.revision === s.appliedRevision) {
       pill.className = 'pill ok';
       pill.textContent = 'Live';
@@ -227,7 +229,13 @@ function openDeviceForm({ device, vlans, prefill = {} }) {
     { name: 'vlanId' },
     vlans.map((v) => h('option', { value: v.id, selected: v.id === selectedVlan }, `${v.id} · ${v.name}${v.isGuest ? ' (guest)' : ''}`)),
   );
-  const privateWarning = h('div', { class: 'notice warn small', hidden: !isPrivateMac(macValue) }, PRIVATE_MAC_HINT);
+  const privateWarning = h(
+    'div',
+    { class: 'notice warn small', hidden: !isPrivateMac(macValue) },
+    h('strong', {}, 'This is a private MAC address. '),
+    'It works as long as the device keeps it fixed for this network. If the device rotates it, it drops back to the guest VLAN. ',
+    h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPrivateMacHelp(); } }, 'How to keep it fixed'),
+  );
   mac.addEventListener('input', () => (privateWarning.hidden = !isPrivateMac(mac.value.trim())));
   openForm({
     title: device ? 'Edit device' : prefill.mac ? 'Register device' : 'Add device',
@@ -285,7 +293,7 @@ function unregisteredCard(vlans) {
               h(
                 'tr',
                 {},
-                h('td', {}, h('span', { class: 'mono' }, d.mac), d.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null, h('div', { class: 'muted small' }, seenWhere(d))),
+                h('td', {}, h('span', { class: 'mono' }, d.mac), d.randomMac ? privateTag() : null, h('div', { class: 'muted small' }, seenWhere(d))),
                 h('td', { class: 'actions' }, h('button', { class: 'btn btn-small btn-primary', type: 'button', onclick: () => openDeviceForm({ vlans, prefill: { mac: d.mac } }) }, 'Assign VLAN')),
               ),
             ),
@@ -333,6 +341,17 @@ async function devicesView() {
     pageHead('Devices', 'Add device', () => edit()),
     h('p', { class: 'lede' }, `Known devices get their VLAN. Anything not listed here goes to the guest VLAN (${guest ? vlanLabel(guest.id) : 'none set'}).`),
     unregisteredCard(vlans),
+    (() => {
+      const count = devices.filter((d) => isPrivateMac(d.mac)).length;
+      if (!count) return null;
+      return h(
+        'div',
+        { class: 'notice warn' },
+        h('strong', {}, `${count} registered device${count === 1 ? ' uses a' : 's use'} private MAC address${count === 1 ? '' : 'es'}. `),
+        `${count === 1 ? 'It stays' : 'They stay'} on the right VLAN only while the device keeps the address fixed for this network. `,
+        h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPrivateMacHelp(); } }, 'How to keep it fixed'),
+      );
+    })(),
     h(
       'div',
       { class: 'card' },
@@ -350,7 +369,7 @@ async function devicesView() {
                   'tr',
                   {},
                   h('td', {}, d.name),
-                  h('td', { class: 'mono' }, d.mac),
+                  h('td', {}, h('span', { class: 'mono' }, d.mac), isPrivateMac(d.mac) ? privateTag() : null),
                   h('td', {}, vlanLabel(d.vlanId)),
                   h(
                     'td',
@@ -618,6 +637,7 @@ async function showAuth() {
   clearInterval(pageTimer);
   $('#header').hidden = true;
   $('#banner').hidden = true;
+  $('#footer').hidden = true;
   if ($('#dialog').open) $('#dialog').close();
   $('#main').replaceChildren(authView(session.setupRequired));
 }
@@ -769,7 +789,56 @@ function timeAgo(iso) {
 }
 
 const PRIVATE_MAC_HINT =
-  'Private (randomized) MAC address. Phones can change it, which would drop this device back to the guest VLAN. Turn off “Private Wi-Fi address” for this network on the device, then register its real MAC.';
+  'Private (randomized) MAC address. That’s fine if the device keeps the same address for this network, but if it rotates the address, the device drops back to the guest VLAN. Set it to “Fixed” or “Off” for this network on the device. Click for how.';
+
+// Per-platform steps. Wording follows each OS's own settings labels.
+const PRIVATE_MAC_STEPS = [
+  ['iPhone / iPad (iOS 18+)', 'Settings → Wi-Fi → tap ⓘ next to the network → Rotate Wi-Fi Address: Off (or Private Wi-Fi Address: Fixed / Off). On iOS 17 and earlier, turn off “Private Wi-Fi Address”.'],
+  ['Android', 'Settings → Network & internet → Internet → tap ⚙ next to the network → Privacy → Use device MAC. (“Use randomized MAC” also works on most phones, as long as it isn’t set to change every time it connects.)'],
+  ['Mac (macOS 15+)', 'System Settings → Wi-Fi → Details next to the network → Private Wi-Fi address: Fixed or Off. Avoid “Rotating”.'],
+  ['Windows 11', 'Settings → Network & internet → Wi-Fi → the network’s properties → Random hardware addresses: Off. Avoid “Change daily”.'],
+  ['Game consoles, TVs, smart-home devices', 'These almost always use their real MAC, so there’s usually nothing to change.'],
+];
+
+/** Explain private MACs and how to stop them changing, in a dialog. */
+function showPrivateMacHelp() {
+  const dialog = $('#dialog');
+  // Opened from inside another dialog (e.g. the device form): come back to it after.
+  const previous = dialog.open ? [...dialog.childNodes] : null;
+  const close = () => {
+    if (previous) dialog.replaceChildren(...previous);
+    else dialog.close();
+  };
+  dialog.replaceChildren(
+    h(
+      'div',
+      { class: 'help' },
+      h('h2', {}, 'Private MAC addresses'),
+      h(
+        'p',
+        {},
+        'Phones, tablets and laptops can show each Wi-Fi network a made-up (“private”) MAC address instead of their real one. You can tell because the second character is 2, 6, A or E.',
+      ),
+      h(
+        'p',
+        {},
+        'eezee-radius recognises devices by MAC address. A private address that stays the same for your network works fine: register it like any other. But if the device ',
+        h('strong', {}, 'rotates'),
+        ' it (some do every few weeks, or each time they reconnect), it will look like a new device and end up on the guest VLAN again.',
+      ),
+      h('p', {}, 'To keep a device on its VLAN, set its private address to “Fixed” or turn it off for your network:'),
+      h('dl', { class: 'help-steps' }, PRIVATE_MAC_STEPS.flatMap(([os, steps]) => [h('dt', {}, os), h('dd', {}, steps)])),
+      h('p', { class: 'muted small' }, 'After changing it, the device reconnects with its new address. It appears under “Seen on Wi-Fi, not registered” on the Devices page, where you can register it.'),
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn btn-primary', type: 'button', onclick: close }, previous ? 'Back' : 'Got it')),
+    ),
+  );
+  if (!dialog.open) dialog.showModal();
+}
+
+/** The small “private” tag next to a MAC. Click it for the help dialog. */
+function privateTag() {
+  return h('button', { class: 'tag tag-button', type: 'button', title: PRIVATE_MAC_HINT, onclick: showPrivateMacHelp }, 'private');
+}
 
 /** The UniFi page shell when UniFi isn't connected or can't be reached. */
 async function unifiGate(tab) {
@@ -863,7 +932,7 @@ async function unifiClientsView() {
             .join(' · '),
         ),
       ),
-      h('td', {}, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', {}, h('span', { class: 'mono' }, c.mac), c.randomMac ? privateTag() : null),
       h(
         'td',
         { class: 'hide-sm' },
@@ -995,7 +1064,7 @@ async function unifiCheckView() {
         h('div', {}, c.name ?? c.mac),
         h('div', { class: 'muted small' }, [c.registered ? null : 'not registered', c.vendor, c.ip].filter(Boolean).join(' · ')),
       ),
-      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? privateTag() : null),
       h('td', {}, vlanLabel(c.expected), c.expected ? h('div', { class: 'muted small' }, c.expected.source === 'guest' ? 'guest (not registered)' : 'registered') : null),
       h('td', {}, vlanLabel(c.actual), c.actual.source ? h('div', { class: 'muted small' }, ACTUAL_SOURCE[c.actual.source]) : null),
       h(
@@ -1091,7 +1160,8 @@ async function logsView() {
     if (e.srcIp) parts.push(`from ${e.apName ? `${e.apName} (${e.srcIp})` : e.srcIp}`);
     if (e.ssid) parts.push(`SSID “${e.ssid}”`);
     if (e.nasId) parts.push(`AP ${e.nasId}`);
-    return parts.length ? h('div', { class: 'muted small mono-ish' }, parts.join(' · ')) : null;
+    if (!parts.length) return null;
+    return h('div', { class: 'muted small mono-ish' }, parts.join(' · '), e.mac && isPrivateMac(e.mac) ? privateTag() : null);
   };
 
   // Wi-Fi requests carrying a MAC get a button: register it, or change its VLAN.

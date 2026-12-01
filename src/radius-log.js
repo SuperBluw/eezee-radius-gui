@@ -179,7 +179,8 @@ export function explain(event, { clients, devices, vlans }) {
         out.level = 'warn';
         out.hint = `This device is registered for ${vlanLabel(device.vlanId)}, but FreeRADIUS answered ${vlanLabel(event.vlan)}. The latest changes probably weren't applied yet: press Apply.`;
       } else if (!device && /^.[26ae]/i.test(macHex)) {
-        out.hint = 'This is a private (randomized) MAC address, so the device got the guest VLAN. To give it its own VLAN, turn off “Private Wi-Fi address” for this network on the device and register its real MAC.';
+        out.hint =
+          'This is a private (randomized) MAC address, so it got the guest VLAN like any unregistered device. If the device keeps this address fixed for your network, you can register it as it is. If it rotates it, set “Private Wi-Fi address” to Fixed or Off on the device first, then register the address it reconnects with.';
       } else {
         out.hint =
           'FreeRADIUS answered. If the device still can’t get online, the problem is on the network side: check the AP has “RADIUS assigned VLAN” turned on, the VLAN is tagged on the AP’s switch port, and the VLAN has DHCP.';
