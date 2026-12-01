@@ -11,6 +11,9 @@ import cookieSession from 'cookie-session';
 
 import { hashPassword, verifyPassword, LoginLimiter } from './auth.js';
 import { renderAll } from './render.js';
+import { UnifiService, unifiRouter } from './unifi-routes.js';
+import { EventLog } from './event-log.js';
+import { readRadiusEvents, summarize } from './radius-log.js';
 import {
   ValidationError,
   normalizeMac,
@@ -35,9 +38,10 @@ class HttpError extends Error {
 
 /** Runs applies one at a time; each one renders the latest saved state. */
 class ApplyService {
-  constructor(store, applier) {
+  constructor(store, applier, eventLog) {
     this.store = store;
     this.applier = applier;
+    this.eventLog = eventLog;
     this.queue = Promise.resolve();
     this.last = null; // { ok, message, at, revision }
   }
@@ -60,6 +64,8 @@ class ApplyService {
       result = { ok: false, message: err.message };
     }
     this.last = { ...result, at, revision: state.revision };
+    if (result.ok) this.eventLog.add('ok', 'Config applied: FreeRADIUS restarted with the latest changes');
+    else this.eventLog.add('error', 'Config not applied: FreeRADIUS is still running the previous config', result.message);
     if (result.ok) {
       this.store.update((draft) => {
         draft.applied = { revision: state.revision, at };
@@ -90,11 +96,14 @@ function parseId(raw) {
  * @param {import('./store.js').Store} opts.store
  * @param {{apply(files): Promise<{ok:boolean,message:string}>}} opts.applier
  * @param {boolean} [opts.secureCookies]
+ * @param {string|null} [opts.logsDir]  FreeRADIUS logs on the shared volume (null in dry-run mode)
+ * @param {EventLog} [opts.eventLog]
  */
-export function createApp({ store, applier, secureCookies = false }) {
+export function createApp({ store, applier, secureCookies = false, logsDir = null, eventLog = new EventLog() }) {
   const app = express();
   const limiter = new LoginLimiter();
-  const applyService = new ApplyService(store, applier);
+  const applyService = new ApplyService(store, applier, eventLog);
+  const unifi = new UnifiService(store, eventLog);
 
   app.disable('x-powered-by');
   app.set('trust proxy', false);
@@ -162,6 +171,7 @@ export function createApp({ store, applier, secureCookies = false }) {
       if (draft.admin) throw new HttpError(409, 'An admin account already exists.');
       draft.admin = { username, passwordHash };
     }, { bumpRevision: false });
+    eventLog.add('info', `Admin account “${username}” created`);
     req.session = { u: username };
     res.status(201).json({ authenticated: true, username });
   });
@@ -169,6 +179,7 @@ export function createApp({ store, applier, secureCookies = false }) {
   app.post('/login', async (req, res) => {
     const key = req.ip ?? 'unknown';
     if (limiter.isBlocked(key)) {
+      eventLog.add('warn', `Login blocked for ${key}: too many failed attempts`);
       throw new HttpError(429, 'Too many failed logins. Try again in 15 minutes.');
     }
     const admin = store.state.admin;
@@ -181,6 +192,7 @@ export function createApp({ store, applier, secureCookies = false }) {
       (await verifyPassword(password, admin.passwordHash));
     if (!ok) {
       limiter.recordFailure(key);
+      eventLog.add('warn', `Failed admin login from ${key}`);
       throw new HttpError(401, 'Wrong username or password.');
     }
     limiter.reset(key);
@@ -212,6 +224,21 @@ export function createApp({ store, applier, secureCookies = false }) {
       appliedRevision: s.applied?.revision ?? null,
       appliedAt: s.applied?.at ?? null,
       lastApply: applyService.last,
+    });
+  });
+
+  // RADIUS requests and app events, newest first, with explanations.
+  api.get('/logs', async (req, res) => {
+    const state = store.snapshot();
+    const radius = logsDir ? await readRadiusEvents(logsDir, state) : [];
+    const events = [...radius, ...eventLog.list()]
+      .sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))
+      .slice(0, 400);
+    res.json({
+      fetchedAt: new Date().toISOString(),
+      radiusAvailable: Boolean(logsDir),
+      ...(logsDir ? summarize(radius, state) : { hints: [], lastRequestAt: null }),
+      events,
     });
   });
 
@@ -387,6 +414,55 @@ export function createApp({ store, applier, secureCookies = false }) {
       draft.devices.splice(findIndexOr404(draft.devices, id, 'Device'), 1);
     });
   });
+
+  // Several devices in one go (used by the UniFi client list): one save, one
+  // apply. Each item is { mac, name?, vlanId }; vlanId null removes the
+  // registration, so the device falls back to the guest VLAN. All or nothing.
+  api.post('/devices/bulk', (req, res) => {
+    const items = req.body?.devices;
+    if (!Array.isArray(items) || items.length === 0) throw new HttpError(400, 'Send a non-empty "devices" list.');
+    if (items.length > 500) throw new HttpError(400, 'At most 500 devices per request.');
+    return saveAndApply(res, 200, (draft) => {
+      const counts = { created: 0, updated: 0, removed: 0 };
+      const seen = new Set();
+      for (const [i, item] of items.entries()) {
+        const where = `Item ${i + 1}: `;
+        let mac;
+        try {
+          mac = normalizeMac(item?.mac);
+        } catch (err) {
+          throw new HttpError(400, where + err.message, 'mac');
+        }
+        if (seen.has(mac)) throw new HttpError(400, `${where}${macToDisplay(mac)} appears twice.`, 'mac');
+        seen.add(mac);
+        const idx = draft.devices.findIndex((d) => d.mac === mac);
+
+        if (item.vlanId === null) {
+          if (idx !== -1) {
+            draft.devices.splice(idx, 1);
+            counts.removed += 1;
+          }
+          continue;
+        }
+        let input;
+        try {
+          input = readDevice({ mac, name: item.name ?? draft.devices[idx]?.name, vlanId: item.vlanId }, draft);
+        } catch (err) {
+          throw new HttpError(err.status ?? 400, `${where}${macToDisplay(mac)}: ${err.message}`, err.field);
+        }
+        if (idx === -1) {
+          draft.devices.push({ id: store.nextId(draft), ...input });
+          counts.created += 1;
+        } else {
+          draft.devices[idx] = { id: draft.devices[idx].id, ...input };
+          counts.updated += 1;
+        }
+      }
+      return counts;
+    });
+  });
+
+  api.use('/unifi', unifiRouter({ store, unifi }));
 
   app.use('/api', api);
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));

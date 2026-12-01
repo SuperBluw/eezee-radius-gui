@@ -104,9 +104,28 @@ change the subnet (and the `ipv4_address`) in `docker-compose.yml`.
 
 ## Troubleshooting
 
+**Start with the Logs page.** Open **Logs** in eezee-radius, then try to
+connect a device to Wi-Fi. Within a few seconds you should see a line for it,
+and each line explains what it means. What you see tells you where the problem is:
+
+| What the Logs page shows | Meaning | Fix |
+| --- | --- | --- |
+| **Nothing at all** ("FreeRADIUS hasn't received any requests") | No RADIUS request reached eezee-radius. | On the AP: RADIUS server = this machine's LAN IP, port 1812, and MAC authentication turned on for the Wi-Fi network. On the host: the firewall must allow UDP 1812 in (on Windows, Docker Desktop asks for this the first time). |
+| **Ignored a request from X: not a registered access point** | The request arrived, but from an address with no entry on the Access Points page. | Add an access point with that IP. If X is a Docker address (172.x.x.1, 192.168.65.x), you're on Docker Desktop, which hides the AP's real IP (see above). |
+| **Wrong shared secret** | The AP's secret doesn't match. FreeRADIUS stays silent. | Copy the secret from the Access Points page into the AP again. |
+| **Tried to log in with 802.1X / EAP** | The Wi-Fi network is set to WPA-Enterprise. | Set it to WPA2/WPA3 Personal with RADIUS MAC authentication. |
+| **Accepted onto VLAN N**, but the device still can't get online | RADIUS worked. The problem is on the network side. | Turn on "RADIUS assigned VLAN" on the AP; tag VLAN N on the AP's switch port; make sure VLAN N has DHCP. |
+| **Accepted onto the guest VLAN** for a device you registered | The device used a different MAC, usually a private/random one. | Turn off private Wi-Fi address for this network on the device. The log line shows the MAC it actually used. |
+
+The same RADIUS logs are on the shared volume as `logs/radius.log` and
+`logs/radius-events.jsonl`. `radius.log` is also shown by
+`docker compose logs freeradius`. Both rotate at 5 MB.
+
+More symptoms:
+
 | Symptom | Check |
 | --- | --- |
-| AP says the RADIUS server doesn't respond | `docker compose logs freeradius \| grep "unknown client"`: the AP's IP isn't registered, or Docker shows a different source IP (see above). Also check the shared secret matches exactly. With a wrong secret FreeRADIUS stays silent. |
+| AP says the RADIUS server doesn't respond | See the Logs page: usually an unregistered AP address (Docker may show a different source IP, see above) or a wrong shared secret. With a wrong secret FreeRADIUS stays silent. |
 | Device always lands on the guest VLAN | The device is using a private/random MAC. Compare its current MAC with the one on the Devices page. |
 | Device gets no network at all on its VLAN | The VLAN isn't tagged on the AP's switch port, or there's no DHCP on that VLAN. |
 | Header shows **Not applied** | The last apply failed. The red banner shows FreeRADIUS's error. Fix it and press **Apply**. |

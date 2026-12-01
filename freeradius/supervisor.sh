@@ -21,6 +21,9 @@
 #   results/<id>.status          "ok" or "error", written last
 #   results/<id>.log             human-readable message / validator output
 #   active/                      last config that passed; restored on restart
+#   logs/radius.log              FreeRADIUS server log (also echoed to stdout)
+#   logs/radius-events.jsonl     one JSON line per Access-Accept/-Reject/-Challenge,
+#                                read by the app's Logs page
 
 set -u
 
@@ -32,19 +35,31 @@ RESULTS=$SHARED/results
 ACTIVE=$SHARED/active
 SCRATCH=/tmp/eezee-candidate
 PREVIOUS=/tmp/eezee-previous
+LOGS=$SHARED/logs
 MARKER="# added by eezee-radius"
+LOG_MARKER="# eezee-radius event log"
+LOG_MAX_BYTES=5242880 # rotate logs at 5 MB, keeping one old copy
 PID=""
-# EEZEE_DEBUG=1 runs FreeRADIUS with -X: every request is logged in detail.
-if [ "${EEZEE_DEBUG:-0}" = "1" ]; then RUN_FLAGS="-X"; else RUN_FLAGS="-f -l stdout"; fi
+TAIL_PID=""
+# EEZEE_DEBUG=1 runs FreeRADIUS with -X: every request is logged in detail to
+# stdout (docker compose logs). In that mode logs/radius.log isn't written, but
+# the event log (and so the Logs page) still is.
+if [ "${EEZEE_DEBUG:-0}" = "1" ]; then RUN_FLAGS="-X"; else RUN_FLAGS="-f -l $LOGS/radius.log"; fi
 
 log() { echo "eezee-supervisor: $*"; }
 
 # --- one-time setup -------------------------------------------------------
 
-mkdir -p "$REQUESTS" "$RESULTS" "$ACTIVE"
+mkdir -p "$REQUESTS" "$RESULTS" "$ACTIVE" "$LOGS"
 chown "$APP_UID" "$REQUESTS"
 chmod 0755 "$REQUESTS" "$RESULTS"
 chmod 0700 "$ACTIVE"
+# FreeRADIUS drops to the freerad user, so it must own the log directory. The
+# app only needs to read it.
+touch "$LOGS/radius.log"
+chown -R freerad:freerad "$LOGS"
+chmod 0755 "$LOGS"
+chmod 0644 "$LOGS"/* 2>/dev/null
 
 # Insert `rewrite_calling_station_id` before `files` in the authorize section
 # of the default site, so every vendor's MAC format becomes AA-BB-CC-DD-EE-FF.
@@ -71,6 +86,41 @@ patch_site() {
 
 if ! patch_site; then
     log "could not add rewrite_calling_station_id to sites-enabled/default; refusing to start"
+    exit 1
+fi
+
+# Event log for the app's Logs page: a linelog module that writes one JSON
+# line per Access-Accept, Access-Reject and Access-Challenge. Every value that comes from the AP or the device
+# (MAC, user name, SSID, NAS name) is hex-encoded, so nothing a device sends
+# can break the JSON. The rest are numbers, IPs or packet type names.
+install_event_log() {
+    cat > "$RADDB/mods-enabled/eezee_log" <<EOF
+# Written by eezee-radius (freeradius/supervisor.sh). Do not edit.
+linelog eezee_log {
+	filename = $LOGS/radius-events.jsonl
+	permissions = 0644
+	format = "{\"t\":%l,\"type\":\"%{reply:Packet-Type}\",\"src\":\"%{Packet-Src-IP-Address}\",\"nasip\":\"%{NAS-IP-Address}\",\"cli\":\"%{hex:Calling-Station-Id}\",\"user\":\"%{hex:User-Name}\",\"called\":\"%{hex:Called-Station-Id}\",\"nas\":\"%{hex:NAS-Identifier}\",\"vlan\":\"%{hex:reply:Tunnel-Private-Group-Id}\",\"eap\":\"%{length:EAP-Message}\"}"
+}
+EOF
+    # Call it at the start of post-auth, Post-Auth-Type REJECT and
+    # Post-Auth-Type Challenge (EAP / WPA-Enterprise attempts). Each insert is
+    # skipped if it's already there, so this is safe to run on every start.
+    site=$RADDB/sites-enabled/default
+    awk -v marker="$LOG_MARKER" '
+        pending { if (index($0, marker) == 0) print indent "eezee_log\t" marker; pending = 0 }
+        /^post-auth[ \t]*\{/ { print; pending = 1; indent = "\t"; next }
+        /^[ \t]*Post-Auth-Type (REJECT|Challenge)[ \t]*\{/ { print; pending = 1; indent = "\t\t"; next }
+        { print }
+    ' "$site" > /tmp/default.patched || return 1
+    [ "$(grep -c "$LOG_MARKER" /tmp/default.patched)" = "3" ] || return 1
+    cat /tmp/default.patched > "$site"
+    rm -f /tmp/default.patched
+    # Also log one "Auth:" line per request in radius.log, for docker logs readers.
+    sed -i 's/^\([[:space:]]*auth = \)no$/yes/' "$RADDB/radiusd.conf"
+}
+
+if ! install_event_log; then
+    log "could not set up the event log in sites-enabled/default; refusing to start"
     exit 1
 fi
 
@@ -188,9 +238,22 @@ apply_request() { # <id>
     fi
 }
 
+# Keep each log under LOG_MAX_BYTES: copy to .1, then truncate in place.
+# FreeRADIUS appends, so it carries on writing at the start of the file.
+rotate_logs() {
+    for f in "$LOGS/radius.log" "$LOGS/radius-events.jsonl"; do
+        [ -f "$f" ] || continue
+        if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
+            cp "$f" "$f.1" && : > "$f"
+            chmod 0644 "$f.1"
+        fi
+    done
+}
+
 shutdown() {
     log "stopping"
     stop_server
+    [ -n "$TAIL_PID" ] && kill "$TAIL_PID" 2>/dev/null
     exit 0
 }
 trap shutdown TERM INT
@@ -210,8 +273,16 @@ else
     log "no applied config yet; starting with stock config until the app applies one"
 fi
 
+# FreeRADIUS logs to a file on the shared volume (so the app can read it);
+# echo that file to stdout so `docker compose logs freeradius` still works.
+if [ "${EEZEE_DEBUG:-0}" != "1" ]; then
+    tail -n 0 -F "$LOGS/radius.log" 2>/dev/null &
+    TAIL_PID=$!
+fi
+
 if ! start_server; then
     log "FreeRADIUS failed to start"
+    sleep 1   # let tail print the reason
     exit 1
 fi
 
@@ -221,7 +292,10 @@ rm -rf "$REQUESTS"/* 2>/dev/null
 
 # --- main loop --------------------------------------------------------------
 
+ticks=0
 while :; do
+    ticks=$((ticks + 1))
+    if [ $((ticks % 120)) -eq 0 ]; then rotate_logs; fi   # about once a minute
     if ! is_alive; then
         log "FreeRADIUS exited unexpectedly"
         exit 1

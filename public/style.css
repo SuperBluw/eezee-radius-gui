@@ -142,6 +142,57 @@ input.invalid, select.invalid { border-color: var(--err); }
 .dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .dialog h2 { margin: 0 0 16px; font-size: 18px; }
 
+/* ---- notices (UniFi status etc.) ---- */
+.notice { border-radius: var(--radius); padding: 12px 16px; margin-bottom: 20px; }
+.notice.ok { background: var(--ok-bg); color: var(--ok); }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+.notice.err { background: var(--err-bg); color: var(--err); }
+.notice .small, .small { font-size: 13px; }
+.notice .btn { margin-top: 4px; }
+.cert { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 10px 0; color: var(--text); }
+.cert dt { color: var(--muted); }
+.cert dd { margin: 0; word-break: break-all; }
+
+/* ---- tabs, toolbars, save bar ---- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px 0 16px; }
+.tabs a { padding: 8px 14px; color: var(--muted); text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--text); }
+.tabs a.active { color: var(--text); border-bottom-color: var(--accent); }
+.toolbar { display: flex; gap: 8px; margin-bottom: 6px; }
+.toolbar input { flex: 1; }
+.toolbar select { width: auto; }
+.toolbar-meta { font-size: 13px; margin-bottom: 10px; }
+tr.changed td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+td select { min-width: 190px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--border); margin-right: 6px; vertical-align: 1px; }
+.dot.online { background: var(--ok); }
+.save-bar {
+  position: sticky; bottom: 16px; margin-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 10px 16px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2); font-weight: 500;
+}
+.save-bar[hidden] { display: none; }
+.save-bar-actions { display: flex; gap: 8px; }
+
+/* ---- VLAN check ---- */
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 12px 0 14px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; }
+.tile-num { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.tile-label { color: var(--muted); font-size: 13px; }
+.tile.err { border-color: var(--err); }
+.tile.err .tile-num { color: var(--err); }
+.tile.pending { border-color: var(--warn); }
+.tile.pending .tile-num { color: var(--warn); }
+.pill.muted { color: var(--muted); background: var(--bg); }
+.reason { max-width: 320px; margin-top: 4px; }
+@media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+
+/* ---- logs ---- */
+.nowrap { white-space: nowrap; }
+.reason-wide { margin-top: 4px; max-width: 640px; }
+.toolbar .check { white-space: nowrap; color: var(--muted); }
+.notice + .notice { margin-top: -10px; }
+
 /* ---- login ---- */
 .auth-wrap { min-height: 80vh; display: grid; place-items: center; }
 .auth-card { width: min(380px, 100%); padding: 28px; }

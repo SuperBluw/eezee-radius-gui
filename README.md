@@ -28,6 +28,7 @@ Phone joins Wi-Fi ─► AP: "MAC 3c:22:fb:11:0c:4d?" ─► eezee-radius: "VLAN
 - [Set up your network](#set-up-your-network)
 - [How it works](#how-it-works)
 - [Testing it](#testing-it)
+- [UniFi integration](#unifi-integration)
 - [Day-to-day operations](#day-to-day-operations)
 - [Configuration](#configuration)
 - [Security notes](#security-notes)
@@ -197,14 +198,44 @@ logs it:
 docker compose logs freeradius | grep "unknown client"
 ```
 
+## UniFi integration
+
+If you use UniFi, connect eezee-radius to your controller on the **UniFi**
+page. It only reads from UniFi, and a local **View Only** account is enough.
+
+- **Connect**: UniFi OS consoles and the classic Network Application are both
+  detected automatically. The controller's self-signed certificate is pinned
+  by fingerprint (trust on first use), not ignored.
+- **Clients**: every device UniFi knows about, online or not, with a VLAN
+  dropdown on each row. Assign a batch, then save once. Private (randomized)
+  MACs are flagged.
+- **VLAN check**: every device connected to your RADIUS-enabled SSIDs, the
+  VLAN it should be on and the VLAN UniFi says it's on: **Correct**,
+  **Wrong VLAN** or **Needs reconnect**.
+
+See **[docs/unifi.md](docs/unifi.md)** for setup, the account to create, and how it works.
+
 ## Day-to-day operations
 
-**Logs**
+**Logs.** The **Logs** page in the web UI shows every Wi-Fi request FreeRADIUS
+received, live, with a plain-English explanation of each one:
+
+- accepted, and onto which VLAN
+- ignored because the AP's address isn't registered
+- dropped because of a wrong shared secret
+- a WPA-Enterprise (802.1X) attempt, which eezee-radius doesn't support
+
+It also shows the app's own events: config applied or rejected, failed logins
+and UniFi errors. If a device can't join Wi-Fi, open Logs and try to connect
+it. The [troubleshooting table](docs/ap-setup.md#troubleshooting) maps each
+entry to a fix.
+
+From the command line:
 
 ```sh
 docker compose logs -f app
 docker compose logs -f freeradius
-EEZEE_DEBUG=1 docker compose up -d freeradius   # freeradius -X: every request in detail
+EEZEE_DEBUG=1 docker compose up -d freeradius   # freeradius -X: every request in full detail
 docker compose up -d freeradius                 # back to normal
 ```
 
@@ -325,12 +356,19 @@ src/
   applier.js     hand-off to the FreeRADIUS container
   auth.js        scrypt hashing, login rate limiting
   cli.js         reset-admin
+  radius-log.js  reads and explains FreeRADIUS's logs for the Logs page
+  event-log.js   the app's own events (applies, logins, UniFi errors)
+  unifi.js       UniFi controller API client (TLS pinning, login, reads)
+  unifi-routes.js  /api/unifi/* endpoints
+  unifi-clients.js merge UniFi client lists with registered devices
+  unifi-vlan-check.js  expected vs actual VLAN for connected clients
 public/          UI: index.html, app.js, style.css (no build step)
 freeradius/
   supervisor.sh  FreeRADIUS container entrypoint: validate → install → restart
 test/            node:test suites + expected config fixtures
 scripts/
   smoke-test.sh  end-to-end RADIUS test against a running stack
+  fake-unifi.js  fake UniFi controller for tests and UI development
 docs/            spec, architecture, AP setup
 ```
 
@@ -349,6 +387,9 @@ All `/api/*` routes need a logged-in session. All POST/PUT requests must be
 | `GET/POST /api/devices`, `PUT/DELETE /api/devices/:id` | Devices |
 | `POST /api/apply` | Render → `freeradius -XC` → restart |
 | `GET /api/status` | Saved vs applied revision, last apply result |
+| `GET /api/logs` | Recent RADIUS requests and app events, newest first, each with `level`, `title` and `hint`, plus overall `hints` |
+| `POST /api/devices/bulk` | Register, re-assign or unregister many devices with one apply |
+| `/api/unifi/*` | UniFi integration: see [docs/unifi.md](docs/unifi.md#eezee-radius-api) |
 
 Every create/update/delete response includes an `apply` object
 (`{ ok, message, at, revision }`) with the result of applying the change.
@@ -358,6 +399,7 @@ Every create/update/delete response includes an `apply` object
 - [docs/mvp-spec.md](docs/mvp-spec.md): the MVP brief, plus notes on how it was implemented
 - [docs/architecture.md](docs/architecture.md): components, apply flow, data model, security
 - [docs/ap-setup.md](docs/ap-setup.md): configuring UniFi / OpenWrt, Docker networking, troubleshooting
+- [docs/unifi.md](docs/unifi.md): connecting eezee-radius to a UniFi controller
 
 ## License
 

@@ -527,23 +527,582 @@ function authView(setupRequired) {
 
 async function showAuth() {
   const session = await fetch('/session', { credentials: 'same-origin' }).then((r) => r.json());
+  clearInterval(pageTimer);
   $('#header').hidden = true;
   $('#banner').hidden = true;
   if ($('#dialog').open) $('#dialog').close();
   $('#main').replaceChildren(authView(session.setupRequired));
 }
 
+// ---- UniFi: connection settings ------------------------------------------------------
+
+const CONTROLLER_LABEL = { unifios: 'UniFi OS console', classic: 'UniFi Network Application' };
+
+/** The result of the last connection test, as a coloured status box. */
+function unifiStatusBox(settings, save) {
+  const t = settings.lastTest;
+  if (!t) return null;
+  if (t.ok) {
+    const site = t.sites.find((s) => s.name === settings.site);
+    return h(
+      'div',
+      { class: 'notice ok' },
+      h('strong', {}, 'Connected. '),
+      `${CONTROLLER_LABEL[t.controllerType] ?? 'UniFi controller'}, site “${site?.desc ?? settings.site}”.`,
+      t.siteFound ? null : h('div', {}, `Site “${settings.site}” wasn’t found. Pick one of the sites below and save again.`),
+    );
+  }
+  if (t.code === 'cert_untrusted' || t.code === 'cert_changed') {
+    const c = t.cert;
+    return h(
+      'div',
+      { class: `notice ${t.code === 'cert_changed' ? 'err' : 'warn'}` },
+      h('strong', {}, t.code === 'cert_changed' ? 'The certificate has changed. ' : 'Trust this certificate? '),
+      t.error,
+      h(
+        'dl',
+        { class: 'cert' },
+        h('dt', {}, 'SHA-256 fingerprint'),
+        h('dd', { class: 'mono' }, c.fingerprint),
+        h('dt', {}, 'Issued to'),
+        h('dd', {}, c.subject ?? '—'),
+        h('dt', {}, 'Issued by'),
+        h('dd', {}, c.issuer ?? '—'),
+        h('dt', {}, 'Expires'),
+        h('dd', {}, c.validTo ?? '—'),
+      ),
+      h(
+        'p',
+        { class: 'small' },
+        'To check it, open the controller in your browser, click the padlock or “Not secure” label, view the certificate, and compare its SHA-256 fingerprint with the one above.',
+      ),
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => save({ fingerprint: c.fingerprint }) }, 'Trust this certificate'),
+    );
+  }
+  return h('div', { class: 'notice err' }, h('strong', {}, 'Couldn’t connect. '), t.error);
+}
+
+async function unifiSettingsView() {
+  const settings = await api('GET', '/api/unifi');
+  const sites = settings.lastTest?.sites ?? [];
+
+  const url = h('input', { type: 'text', name: 'url', value: settings.url ?? '', placeholder: 'https://192.168.1.1', autocomplete: 'off', spellcheck: 'false' });
+  const username = h('input', { type: 'text', name: 'username', value: settings.username ?? '', autocomplete: 'off', spellcheck: 'false' });
+  const password = h('input', {
+    type: 'password',
+    name: 'password',
+    autocomplete: 'new-password',
+    placeholder: settings.hasPassword ? 'Saved. Leave blank to keep it.' : '',
+  });
+  const site =
+    sites.length > 0
+      ? h('select', { name: 'site' }, sites.map((s) => h('option', { value: s.name, selected: s.name === settings.site }, `${s.desc} (${s.name})`)))
+      : h('input', { type: 'text', name: 'site', value: settings.site ?? 'default', spellcheck: 'false' });
+
+  const error = h('div', { class: 'form-error', hidden: true });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save and test');
+
+  const save = async (extra = {}) => {
+    error.hidden = true;
+    submit.disabled = true;
+    submit.textContent = 'Connecting…';
+    try {
+      await api('PUT', '/api/unifi', {
+        url: url.value,
+        username: username.value,
+        password: password.value || undefined,
+        site: site.value,
+        ...extra,
+      });
+      render();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      submit.disabled = false;
+      submit.textContent = 'Save and test';
+    }
+  };
+
+  const form = h(
+    'form',
+    { class: 'card card-pad', novalidate: true },
+    h('h2', {}, 'Controller'),
+    error,
+    field('Controller address', url, 'Your UniFi console (UDM, UCG, Cloud Key…) or Network Application, e.g. https://192.168.1.1 or https://unifi.lan:8443'),
+    field('Username', username, 'A local UniFi account. Ubiquiti cloud accounts with 2FA can’t sign in through the API. A “View Only” admin is enough.'),
+    field('Password', password),
+    field('Site', site, sites.length ? null : 'Leave as “default” unless your controller manages several sites. After a successful test you can pick from a list.'),
+    h(
+      'div',
+      { class: 'form-actions' },
+      settings.configured
+        ? h('button', { class: 'btn btn-quiet btn-danger', type: 'button', onclick: () => confirmDelete('Disconnect from UniFi? The saved address and login are removed. Devices and VLANs are not affected.', async () => { await api('DELETE', '/api/unifi'); render(); }) }, 'Disconnect')
+        : null,
+      submit,
+    ),
+  );
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    save();
+  });
+
+  return [
+    pageHead('UniFi'),
+    unifiTabs('settings'),
+    h('p', { class: 'lede' }, 'Connect eezee-radius to your UniFi controller. It only reads from UniFi and never changes its settings.'),
+    settings.configured ? unifiStatusBox(settings, save) : null,
+    form,
+  ];
+}
+
+// ---- UniFi: shared bits ---------------------------------------------------------------
+
+const UNIFI_TABS = [
+  ['clients', 'Clients'],
+  ['check', 'VLAN check'],
+  ['settings', 'Settings'],
+];
+
+function unifiTabs(active) {
+  return h(
+    'nav',
+    { class: 'tabs' },
+    UNIFI_TABS.map(([key, label]) => h('a', { href: `#/unifi/${key}`, class: key === active ? 'active' : null }, label)),
+  );
+}
+
+function timeAgo(iso) {
+  if (!iso) return 'never';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+const PRIVATE_MAC_HINT =
+  'Private (randomized) MAC address. Phones can change it, which would drop this device back to the guest VLAN. Turn off “Private Wi-Fi address” for this network on the device, then register its real MAC.';
+
+/** The UniFi page shell when UniFi isn't connected or can't be reached. */
+async function unifiGate(tab) {
+  const settings = await api('GET', '/api/unifi');
+  if (settings.configured) return null;
+  return [
+    pageHead('UniFi'),
+    unifiTabs(tab),
+    h('div', { class: 'card' }, emptyState('Connect eezee-radius to your UniFi controller to see the devices it knows about.', 'Connect to UniFi', () => (location.hash = '#/unifi/settings'))),
+  ];
+}
+
+function unifiErrorView(tab, err) {
+  if (err.status === 401) throw err;
+  return [
+    pageHead('UniFi'),
+    unifiTabs(tab),
+    h(
+      'div',
+      { class: 'notice err' },
+      h('strong', {}, 'Couldn’t read from UniFi. '),
+      err.message,
+      h('div', {}, h('button', { class: 'btn', type: 'button', onclick: render }, 'Retry'), ' ', h('a', { href: '#/unifi/settings' }, 'Check the connection settings')),
+    ),
+  ];
+}
+
+// ---- UniFi: clients → assign VLANs ------------------------------------------------------
+
+async function unifiClientsView() {
+  const gate = await unifiGate('clients');
+  if (gate) return gate;
+
+  let data, vlans;
+  try {
+    [data, vlans] = await Promise.all([api('GET', '/api/unifi/clients'), api('GET', '/api/vlans')]);
+  } catch (err) {
+    return unifiErrorView('clients', err);
+  }
+
+  const pending = new Map(); // mac -> vlanId (number) or null (unregister)
+  let query = '';
+  let show = 'all';
+
+  const displayName = (c) => c.registered?.name ?? c.name ?? c.hostname ?? c.vendor ?? c.mac;
+  // Names from UniFi can be anything; fit them to eezee-radius's rules.
+  const safeName = (c) =>
+    displayName(c)
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+      .trim()
+      .slice(0, 64) || c.mac;
+
+  const tbody = h('tbody');
+  const saveBar = h('div', { class: 'save-bar', hidden: true });
+  const counts = h('span', { class: 'muted' });
+
+  const matches = (c) => {
+    if (show === 'online' && !c.online) return false;
+    if (show === 'unregistered' && c.registered) return false;
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return [c.name, c.hostname, c.vendor, c.mac, c.ip, c.registered?.name].some((v) => v && v.toLowerCase().includes(q));
+  };
+
+  const vlanSelect = (c) => {
+    const current = c.registered ? String(c.registered.vlanId) : '';
+    const value = pending.has(c.mac) ? (pending.get(c.mac) === null ? '' : String(pending.get(c.mac))) : current;
+    const select = h(
+      'select',
+      { 'aria-label': `VLAN for ${displayName(c)}`, disabled: vlans.length === 0 },
+      h('option', { value: '', selected: value === '' }, 'Not registered (guest)'),
+      vlans.map((v) => h('option', { value: String(v.id), selected: value === String(v.id) }, `${v.id} · ${v.name}${v.isGuest ? ' (guest)' : ''}`)),
+    );
+    select.addEventListener('change', () => {
+      if (select.value === current) pending.delete(c.mac);
+      else pending.set(c.mac, select.value === '' ? null : Number(select.value));
+      renderRows();
+    });
+    return select;
+  };
+
+  const row = (c) =>
+    h(
+      'tr',
+      { class: pending.has(c.mac) ? 'changed' : null },
+      h(
+        'td',
+        {},
+        h('div', {}, displayName(c)),
+        h(
+          'div',
+          { class: 'muted small' },
+          [c.vendor, c.hostname && c.hostname !== displayName(c) ? c.hostname : null, c.registered && c.registered.name !== (c.name ?? c.hostname) ? 'registered' : null]
+            .filter(Boolean)
+            .join(' · '),
+        ),
+      ),
+      h('td', {}, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h(
+        'td',
+        { class: 'hide-sm' },
+        c.online
+          ? [h('span', { class: 'dot online', 'aria-hidden': 'true' }), c.wired ? 'Wired' : (c.ssid ?? 'Wi-Fi'), c.ip ? h('div', { class: 'muted small mono' }, c.ip) : null]
+          : h('span', { class: 'muted' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), `Offline · ${timeAgo(c.lastSeen)}`),
+      ),
+      h('td', {}, vlanSelect(c)),
+    );
+
+  function renderRows() {
+    const visible = data.clients.filter(matches);
+    tbody.replaceChildren(
+      ...(visible.length
+        ? visible.map(row)
+        : [h('tr', {}, h('td', { colspan: '4', class: 'empty' }, data.clients.length ? 'No clients match.' : 'UniFi doesn’t know any clients on this site yet.'))]),
+    );
+    const online = data.clients.filter((c) => c.online).length;
+    const unregistered = data.clients.filter((c) => !c.registered).length;
+    counts.textContent = `${data.clients.length} clients · ${online} online · ${unregistered} not registered · updated ${new Date(data.fetchedAt).toLocaleTimeString()}`;
+
+    saveBar.hidden = pending.size === 0;
+    saveBar.replaceChildren(
+      h('span', {}, `${pending.size} unsaved change${pending.size === 1 ? '' : 's'}`),
+      h(
+        'span',
+        { class: 'save-bar-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { pending.clear(); renderRows(); } }, 'Discard'),
+        h('button', { class: 'btn btn-primary', type: 'button', onclick: save }, 'Save and apply'),
+      ),
+    );
+  }
+
+  async function save(e) {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+    const byMac = new Map(data.clients.map((c) => [c.mac, c]));
+    try {
+      await api('POST', '/api/devices/bulk', {
+        devices: [...pending].map(([mac, vlanId]) => ({ mac, vlanId, name: safeName(byMac.get(mac)) })),
+      });
+      render();
+    } catch (err) {
+      showBanner('err', err.message);
+      btn.disabled = false;
+      btn.textContent = 'Save and apply';
+    }
+  }
+
+  const search = h('input', { type: 'text', placeholder: 'Search name, MAC, vendor, IP…', 'aria-label': 'Search clients' });
+  search.addEventListener('input', () => {
+    query = search.value.trim();
+    renderRows();
+  });
+  const filter = h(
+    'select',
+    { 'aria-label': 'Filter clients' },
+    h('option', { value: 'all' }, 'All clients'),
+    h('option', { value: 'online' }, 'Online now'),
+    h('option', { value: 'unregistered' }, 'Not registered'),
+  );
+  filter.addEventListener('change', () => {
+    show = filter.value;
+    renderRows();
+  });
+
+  renderRows();
+
+  return [
+    pageHead('UniFi'),
+    unifiTabs('clients'),
+    h('p', { class: 'lede' }, 'Every device your UniFi controller knows about. Pick a VLAN to register a device; leave it as “Not registered” and it goes to the guest VLAN.'),
+    vlans.length === 0 ? h('div', { class: 'notice warn' }, 'Add your VLANs on the ', h('a', { href: '#/vlans' }, 'VLANs page'), ' before assigning devices.') : null,
+    h(
+      'div',
+      { class: 'toolbar' },
+      search,
+      filter,
+      h('button', { class: 'btn', type: 'button', onclick: () => (pending.size === 0 || confirm('Discard unsaved changes?')) && render() }, 'Refresh'),
+    ),
+    h('div', { class: 'toolbar-meta' }, counts),
+    h(
+      'div',
+      { class: 'card' },
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Device'), h('th', {}, 'MAC address'), h('th', { class: 'hide-sm' }, 'Connection'), h('th', {}, 'VLAN'))), tbody),
+    ),
+    saveBar,
+  ];
+}
+
+// ---- UniFi: VLAN check ----------------------------------------------------------------
+
+const CHECK_STATUS = {
+  ok: ['ok', 'Correct'],
+  wrong: ['err', 'Wrong VLAN'],
+  reconnect: ['pending', 'Needs reconnect'],
+  unknown: ['muted', 'Unknown'],
+};
+
+async function unifiCheckView() {
+  const gate = await unifiGate('check');
+  if (gate) return gate;
+  let data;
+  try {
+    data = await api('GET', '/api/unifi/vlan-check');
+  } catch (err) {
+    return unifiErrorView('check', err);
+  }
+
+  const macAuth = data.wlans.filter((w) => w.macAuth);
+  const vlanLabel = (v) => (v ? `${v.vlan}${v.name ? ` · ${v.name}` : ''}` : '—');
+  const ACTUAL_SOURCE = { client: 'reported by UniFi', network: 'from the client’s network', subnet: 'from the client’s IP address' };
+
+  const tile = (status, count) => {
+    const [cls, label] = CHECK_STATUS[status];
+    return h('div', { class: `tile ${count && status !== 'ok' ? cls : ''}` }, h('div', { class: 'tile-num' }, count), h('div', { class: 'tile-label' }, label));
+  };
+
+  const row = (c) => {
+    const [cls, label] = CHECK_STATUS[c.status];
+    return h(
+      'tr',
+      {},
+      h(
+        'td',
+        {},
+        h('div', {}, c.name ?? c.mac),
+        h('div', { class: 'muted small' }, [c.registered ? null : 'not registered', c.vendor, c.ip].filter(Boolean).join(' · ')),
+      ),
+      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', {}, vlanLabel(c.expected), c.expected ? h('div', { class: 'muted small' }, c.expected.source === 'guest' ? 'guest (not registered)' : 'registered') : null),
+      h('td', {}, vlanLabel(c.actual), c.actual.source ? h('div', { class: 'muted small' }, ACTUAL_SOURCE[c.actual.source]) : null),
+      h('td', {}, h('span', { class: `pill ${cls}` }, label), c.reason ? h('div', { class: 'muted small reason' }, c.reason) : null),
+    );
+  };
+
+  return [
+    pageHead('UniFi'),
+    unifiTabs('check'),
+    h(
+      'p',
+      { class: 'lede' },
+      'Devices connected right now to Wi-Fi networks that use eezee-radius, and whether they’re on the VLAN eezee-radius gives them. Unregistered devices should be on the guest VLAN.',
+    ),
+    data.configLive
+      ? null
+      : h('div', { class: 'notice warn' }, h('strong', {}, 'You have saved changes that aren’t live yet. '), 'FreeRADIUS is still running the previous config, so some devices may show as wrong. Press Apply in the header.'),
+    macAuth.length === 0
+      ? h(
+          'div',
+          { class: 'notice warn' },
+          h('strong', {}, 'No Wi-Fi network in UniFi uses RADIUS MAC authentication yet. '),
+          'Turn on “RADIUS MAC Authentication” for your network in UniFi and point it at eezee-radius (see docs/ap-setup.md in the repo).',
+        )
+      : h('p', { class: 'muted small' }, `Checking Wi-Fi networks: ${macAuth.map((w) => w.name).join(', ')}. ${data.skipped} other online client${data.skipped === 1 ? '' : 's'} (wired, or on other networks) aren’t affected by eezee-radius.`),
+    h('div', { class: 'tiles' }, tile('ok', data.summary.ok), tile('wrong', data.summary.wrong), tile('reconnect', data.summary.reconnect), tile('unknown', data.summary.unknown)),
+    h(
+      'div',
+      { class: 'toolbar-meta' },
+      h('span', { class: 'muted' }, `Updated ${new Date(data.fetchedAt).toLocaleTimeString()}${data.appliedAt ? ` · config applied ${timeAgo(data.appliedAt)}` : ''} · `),
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); render(); } }, 'Refresh'),
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      data.clients.length === 0
+        ? emptyState(macAuth.length ? 'No devices are connected to those networks right now.' : 'Nothing to check yet.')
+        : h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, h('th', {}, 'Device'), h('th', { class: 'hide-sm' }, 'MAC address'), h('th', {}, 'Should be on'), h('th', {}, 'Is on'), h('th', {}, 'Status'))),
+            h('tbody', {}, data.clients.map(row)),
+          ),
+    ),
+    data.summary.reconnect
+      ? h('p', { class: 'muted small' }, 'Devices pick up a VLAN change when they reconnect: toggle Wi-Fi on the device, or use “Reconnect” on the client in the UniFi app.')
+      : null,
+  ];
+}
+
+// ---- Logs ---------------------------------------------------------------------------
+
+const LOG_LEVEL = { ok: ['ok', 'OK'], info: ['muted', 'Info'], warn: ['pending', 'Check'], error: ['err', 'Problem'] };
+
+function logTime(iso) {
+  const d = new Date(iso);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? d.toLocaleTimeString() : d.toLocaleString();
+}
+
+async function logsView() {
+  let data = await api('GET', '/api/logs');
+  let filter = 'all';
+  let query = '';
+
+  const hintsBox = h('div');
+  const tbody = h('tbody');
+  const meta = h('span', { class: 'muted' });
+
+  const matches = (e) => {
+    if (filter === 'problems' && !(e.level === 'warn' || e.level === 'error')) return false;
+    if (filter === 'radius' && e.source !== 'radius') return false;
+    if (filter === 'app' && e.source !== 'app') return false;
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return [e.title, e.hint, e.mac, e.srcIp, e.apName, e.deviceName, e.ssid, e.nasId, e.userName].some((v) => v && String(v).toLowerCase().includes(q));
+  };
+
+  const details = (e) => {
+    if (e.source !== 'radius') return null;
+    const parts = [];
+    if (e.mac) parts.push(`MAC ${e.mac}`);
+    else if (e.callingStationId) parts.push(`Calling-Station-Id “${e.callingStationId}”`);
+    if (e.srcIp) parts.push(`from ${e.apName ? `${e.apName} (${e.srcIp})` : e.srcIp}`);
+    if (e.ssid) parts.push(`SSID “${e.ssid}”`);
+    if (e.nasId) parts.push(`AP ${e.nasId}`);
+    return parts.length ? h('div', { class: 'muted small mono-ish' }, parts.join(' · ')) : null;
+  };
+
+  const row = (e) => {
+    const [cls, label] = LOG_LEVEL[e.level] ?? LOG_LEVEL.info;
+    return h(
+      'tr',
+      {},
+      h('td', { class: 'nowrap muted small' }, logTime(e.time)),
+      h('td', {}, h('span', { class: `pill ${cls}` }, label)),
+      h('td', { class: 'hide-sm muted small' }, e.source === 'radius' ? 'RADIUS' : 'App'),
+      h('td', {}, h('div', {}, e.title ?? e.kind), details(e), e.hint ? h('div', { class: 'muted small reason-wide' }, e.hint) : null),
+    );
+  };
+
+  function paint() {
+    hintsBox.replaceChildren(
+      ...(data.radiusAvailable
+        ? data.hints.map((hint) => h('div', { class: `notice ${hint.level === 'error' ? 'err' : 'warn'}` }, hint.text))
+        : [h('div', { class: 'notice warn' }, 'RADIUS logs aren’t available: the app is running without FreeRADIUS (dry-run mode). Only app events are shown.')]),
+    );
+    const visible = data.events.filter(matches);
+    tbody.replaceChildren(
+      ...(visible.length ? visible.map(row) : [h('tr', {}, h('td', { colspan: '4', class: 'empty' }, data.events.length ? 'Nothing matches.' : 'No events yet.'))]),
+    );
+    meta.textContent = `${data.lastRequestAt ? `Last Wi-Fi request ${timeAgo(data.lastRequestAt)}` : 'No Wi-Fi requests yet'} · updated ${new Date(data.fetchedAt).toLocaleTimeString()}`;
+  }
+
+  async function refresh() {
+    try {
+      data = await api('GET', '/api/logs');
+      paint();
+    } catch (err) {
+      if (err.status !== 401) meta.textContent = `Couldn’t refresh: ${err.message}`;
+    }
+  }
+
+  const search = h('input', { type: 'text', placeholder: 'Search MAC, IP, device, AP…', 'aria-label': 'Search logs' });
+  search.addEventListener('input', () => {
+    query = search.value.trim();
+    paint();
+  });
+  const select = h(
+    'select',
+    { 'aria-label': 'Filter logs' },
+    h('option', { value: 'all' }, 'Everything'),
+    h('option', { value: 'problems' }, 'Problems only'),
+    h('option', { value: 'radius' }, 'Wi-Fi requests (RADIUS)'),
+    h('option', { value: 'app' }, 'App events'),
+  );
+  select.addEventListener('change', () => {
+    filter = select.value;
+    paint();
+  });
+  const auto = h('input', { type: 'checkbox', checked: true });
+  setPageTimer(() => auto.checked && refresh(), 5000);
+
+  paint();
+  return [
+    pageHead('Logs'),
+    h(
+      'p',
+      { class: 'lede' },
+      'What FreeRADIUS saw when devices tried to join Wi-Fi, and what eezee-radius did. Try connecting a device and watch for its line here; each entry explains what it means.',
+    ),
+    hintsBox,
+    h('div', { class: 'toolbar' }, search, select, h('label', { class: 'check' }, auto, 'Auto-refresh'), h('button', { class: 'btn', type: 'button', onclick: refresh }, 'Refresh')),
+    h('div', { class: 'toolbar-meta' }, meta),
+    h(
+      'div',
+      { class: 'card' },
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, ''), h('th', { class: 'hide-sm' }, 'Source'), h('th', {}, 'Event'))), tbody),
+    ),
+  ];
+}
+
+// A page can run one repeating timer (e.g. auto-refresh); it stops when you
+// navigate away.
+let pageTimer = null;
+function setPageTimer(fn, ms) {
+  clearInterval(pageTimer);
+  pageTimer = setInterval(fn, ms);
+}
+
 // ---- router ------------------------------------------------------------------
 
-const routes = { devices: devicesView, vlans: vlansView, aps: apsView };
+const routes = {
+  devices: devicesView,
+  vlans: vlansView,
+  aps: apsView,
+  logs: logsView,
+  unifi: unifiClientsView,
+  'unifi/clients': unifiClientsView,
+  'unifi/check': unifiCheckView,
+  'unifi/settings': unifiSettingsView,
+};
 
 async function render() {
   const route = location.hash.replace(/^#\//, '') || 'devices';
   const view = routes[route] ?? devicesView;
-  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route));
+  const section = route.split('/')[0];
+  clearInterval(pageTimer);
+  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === section));
   try {
     const content = await view();
-    $('#main').replaceChildren(...content);
+    $('#main').replaceChildren(...content.flat().filter((c) => c !== null && c !== undefined && c !== false));
   } catch (err) {
     if (err.status === 401) return; // showAuth() already took over
     $('#main').replaceChildren(h('div', { class: 'card' }, emptyState(`Couldn’t load this page: ${err.message}`, 'Retry', render)));
