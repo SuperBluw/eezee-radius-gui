@@ -1,15 +1,19 @@
-# Runs on every push (any branch) and every pull request.
+# Runs on every push (any branch) and every pull request. The release
+# workflow (release.yml) also runs it before publishing images.
 #
 #   test   unit + API tests (`npm test`) on each supported Node version
-#   smoke  builds the Docker stack, starts it, and runs scripts/smoke-test.sh:
+#   smoke  builds both images from this commit, starts the stack, and runs
+#          scripts/smoke-test.sh:
 #          real RADIUS requests via radclient against real FreeRADIUS
 
 name: CI
 
 on:
   push:
+    branches: ['**'] # tags are covered by release.yml, which calls this
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 # A newer push to the same branch/PR cancels the run that is still going.
 concurrency:
@@ -49,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build and start the stack
-        run: docker compose up -d --build
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 
       - name: Wait for the web app
         run: |
@@ -70,8 +74,8 @@ jobs:
 
       - name: Show container logs
         if: failure()
-        run: docker compose logs --no-color
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml logs --no-color
 
       - name: Stop the stack
         if: always()
-        run: docker compose down -v
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v

@@ -1,8 +1,16 @@
 # eezee-radius: `docker compose up -d`, then open http://<this-host>:8080
 #
+# This is the only file you need: it pulls prebuilt images from GitHub's
+# container registry (amd64 and arm64, so a Raspberry Pi works too).
+#
+#   Update:        docker compose pull && docker compose up -d
+#   Pin a version: put EEZEE_VERSION=0.2.0 in a .env file next to this file
+#                  (default: latest release)
+#   From source:   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#
 # Two containers, one shared volume:
-#   freeradius  stock FreeRADIUS 3.2 image. A small supervisor script (mounted
-#               read-only) validates and installs the config the app generates.
+#   freeradius  official FreeRADIUS 3.2 image plus a small supervisor script
+#               that validates and installs the config the app generates.
 #   app         the web UI + API. Writes config to the shared volume; never
 #               handles RADIUS packets itself.
 
@@ -10,13 +18,11 @@ name: eezee-radius
 
 services:
   freeradius:
-    image: freeradius/freeradius-server:latest-3.2
-    entrypoint: ["/bin/sh", "/opt/eezee/supervisor.sh"]
+    image: ghcr.io/superbluw/eezee-radius-freeradius:${EEZEE_VERSION:-latest}
     ports:
       - "1812:1812/udp" # authentication
-      - "1813:1813/udp" # accounting (not used by the MVP, but APs often expect it open)
+      - "1813:1813/udp" # accounting (not used yet, but APs often expect it open)
     volumes:
-      - ./freeradius/supervisor.sh:/opt/eezee/supervisor.sh:ro
       - radius-shared:/shared
     environment:
       EEZEE_APP_UID: "1000" # the `node` user in the app image
@@ -28,8 +34,7 @@ services:
     restart: unless-stopped
 
   app:
-    build: .
-    image: eezee-radius-app
+    image: ghcr.io/superbluw/eezee-radius-app:${EEZEE_VERSION:-latest}
     ports:
       - "8080:8080"
     volumes:

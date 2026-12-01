@@ -179,7 +179,8 @@ export function explain(event, { clients, devices, vlans }) {
         out.level = 'warn';
         out.hint = `This device is registered for ${vlanLabel(device.vlanId)}, but FreeRADIUS answered ${vlanLabel(event.vlan)}. The latest changes probably weren't applied yet: press Apply.`;
       } else if (!device && /^.[26ae]/i.test(macHex)) {
-        out.hint = 'This is a private (randomized) MAC address, so the device got the guest VLAN. To give it its own VLAN, turn off “Private Wi-Fi address” for this network on the device and register its real MAC.';
+        out.hint =
+          'This is a private (randomized) MAC address, so it got the guest VLAN like any unregistered device. If the device keeps this address fixed for your network, you can register it as it is. If it rotates it, set “Private Wi-Fi address” to Fixed or Off on the device first, then register the address it reconnects with.';
       } else {
         out.hint =
           'FreeRADIUS answered. If the device still can’t get online, the problem is on the network side: check the AP has “RADIUS assigned VLAN” turned on, the VLAN is tagged on the AP’s switch port, and the VLAN has DHCP.';
@@ -290,3 +291,27 @@ export function summarize(events, state) {
   }
   return { hints, lastRequestAt: requests[0].time };
 }
+
+/**
+ * Devices that FreeRADIUS let on as guests but that aren't registered, one
+ * entry per MAC, most recently seen first. Built from explained events (see
+ * `explain`), so a MAC drops off the list as soon as it's registered.
+ * EAP attempts are left out: registering those devices wouldn't help.
+ */
+export function unregisteredDevices(events) {
+  const byMac = new Map();
+  for (const e of events) {
+    if (e.kind !== 'accept' || e.eap || !e.mac || e.deviceName) continue;
+    const seen = byMac.get(e.mac);
+    if (seen) {
+      seen.count += 1;
+      if (e.time < seen.firstSeen) seen.firstSeen = e.time;
+      if (e.time > seen.lastSeen) Object.assign(seen, latest(e));
+    } else {
+      byMac.set(e.mac, { mac: e.mac, randomMac: /^.[26ae]/i.test(e.mac), count: 1, firstSeen: e.time, ...latest(e) });
+    }
+  }
+  return [...byMac.values()].sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : a.lastSeen > b.lastSeen ? -1 : 0));
+}
+
+const latest = (e) => ({ lastSeen: e.time, vlan: e.vlan, apName: e.apName, srcIp: e.srcIp, ssid: e.ssid, nasId: e.nasId });

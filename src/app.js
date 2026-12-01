@@ -4,6 +4,7 @@
 // (render → freeradius -XC → restart) straight away. The response includes the
 // apply result so the UI can show success or the validation error.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -13,7 +14,7 @@ import { hashPassword, verifyPassword, LoginLimiter } from './auth.js';
 import { renderAll } from './render.js';
 import { UnifiService, unifiRouter } from './unifi-routes.js';
 import { EventLog } from './event-log.js';
-import { readRadiusEvents, summarize } from './radius-log.js';
+import { readRadiusEvents, summarize, unregisteredDevices } from './radius-log.js';
 import {
   ValidationError,
   normalizeMac,
@@ -27,6 +28,12 @@ import {
 } from './validate.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+
+// Release images set EEZEE_VERSION at build time; otherwise use package.json's.
+export const VERSION =
+  process.env.EEZEE_VERSION && process.env.EEZEE_VERSION !== 'dev'
+    ? process.env.EEZEE_VERSION
+    : `${JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}${process.env.EEZEE_VERSION === 'dev' ? '-dev' : ''}`;
 
 class HttpError extends Error {
   constructor(status, message, field) {
@@ -220,6 +227,7 @@ export function createApp({ store, applier, secureCookies = false, logsDir = nul
   api.get('/status', (req, res) => {
     const s = store.state;
     res.json({
+      version: VERSION,
       revision: s.revision,
       appliedRevision: s.applied?.revision ?? null,
       appliedAt: s.applied?.at ?? null,
@@ -378,6 +386,13 @@ export function createApp({ store, applier, secureCookies = false, logsDir = nul
     const clash = draft.devices.find((d) => d.mac === mac && d.id !== exceptId);
     if (clash) throw new HttpError(409, `${macToDisplay(mac)} is already registered as "${clash.name}".`, 'mac');
   };
+
+  // Devices FreeRADIUS recently put on the guest VLAN that aren't registered,
+  // so they can be registered with one click. Empty in dry-run mode.
+  api.get('/devices/unregistered', async (req, res) => {
+    const devices = logsDir ? unregisteredDevices(await readRadiusEvents(logsDir, store.snapshot(), { limit: 5000 })) : [];
+    res.json({ available: Boolean(logsDir), fetchedAt: new Date().toISOString(), devices });
+  });
 
   api.get('/devices', (req, res) => {
     res.json(

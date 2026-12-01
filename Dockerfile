@@ -2,7 +2,15 @@
 # docker-compose.yml.
 FROM node:24-alpine
 
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="eezee-radius" \
+      org.opencontainers.image.description="Web UI for FreeRADIUS MAC authentication with dynamic VLANs" \
+      org.opencontainers.image.source="https://github.com/SuperBluw/eezee-radius-gui" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}"
+
 ENV NODE_ENV=production \
+    EEZEE_VERSION=${VERSION} \
     PORT=8080 \
     EEZEE_DATA_DIR=/data \
     RADIUS_SHARED_DIR=/shared

@@ -87,6 +87,8 @@ async function refreshStatus() {
   const pill = $('#status-pill');
   try {
     const s = await api('GET', '/api/status');
+    $('#version').textContent = s.version ? `v${s.version}` : '';
+    $('#footer').hidden = false;
     if (s.revision === s.appliedRevision) {
       pill.className = 'pill ok';
       pill.textContent = 'Live';
@@ -203,6 +205,121 @@ function pageHead(title, actionLabel, action) {
 
 // ---- Devices ---------------------------------------------------------------
 
+const isPrivateMac = (mac) => /^.[26ae]/i.test(mac ?? '');
+
+/** A name from UniFi (can be anything) fitted to eezee-radius's name rules; '' if none. */
+const cleanName = (value) =>
+  (value ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .trim()
+    .slice(0, 64);
+
+/**
+ * Add/edit device dialog. `prefill` ({ mac, name, vlanId }) pre-fills a new
+ * device, e.g. one picked from the Logs page. Re-renders the page when saved.
+ */
+function openDeviceForm({ device, vlans, prefill = {} }) {
+  const firstNonGuest = vlans.find((v) => !v.isGuest);
+  const selectedVlan = device?.vlanId ?? prefill.vlanId ?? firstNonGuest?.id ?? vlans[0]?.id;
+  const macValue = device?.mac ?? prefill.mac ?? '';
+  const mac = h('input', { type: 'text', name: 'mac', value: macValue, placeholder: 'aa:bb:cc:dd:ee:ff', autocomplete: 'off', spellcheck: 'false' });
+  const name = h('input', { type: 'text', name: 'name', value: device?.name ?? prefill.name ?? '', placeholder: 'Living room TV', maxlength: '64' });
+  const vlan = h(
+    'select',
+    { name: 'vlanId' },
+    vlans.map((v) => h('option', { value: v.id, selected: v.id === selectedVlan }, `${v.id} · ${v.name}${v.isGuest ? ' (guest)' : ''}`)),
+  );
+  const privateWarning = h(
+    'div',
+    { class: 'notice warn small', hidden: !isPrivateMac(macValue) },
+    h('strong', {}, 'This is a private MAC address. '),
+    'It works as long as the device keeps it fixed for this network. If the device rotates it, it drops back to the guest VLAN. ',
+    h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPrivateMacHelp(); } }, 'How to keep it fixed'),
+  );
+  mac.addEventListener('input', () => (privateWarning.hidden = !isPrivateMac(mac.value.trim())));
+  openForm({
+    title: device ? 'Edit device' : prefill.mac ? 'Register device' : 'Add device',
+    fields: [
+      field('Name', name),
+      field('MAC address', mac, 'Any format: aa:bb:cc:dd:ee:ff, AA-BB-CC-DD-EE-FF or aabb.ccdd.eeff. Turn off "private/random MAC" for this network on the device, or the address will change.'),
+      privateWarning,
+      field('VLAN', vlan, device || prefill.mac ? 'The device moves to this VLAN the next time it connects: toggle its Wi-Fi off and on.' : null),
+    ],
+    submitLabel: device ? 'Save' : 'Save and apply',
+    onSubmit: async () => {
+      const body = { name: name.value, mac: mac.value, vlanId: Number(vlan.value) };
+      if (device) await api('PUT', `/api/devices/${device.id}`, body);
+      else await api('POST', '/api/devices', body);
+      render();
+    },
+  });
+}
+
+/** Where and when an unregistered device was last seen, for one line of text. */
+function seenWhere(d) {
+  return [
+    d.ssid ? `on “${d.ssid}”` : null,
+    d.apName ? `via ${d.apName}` : d.srcIp ? `via ${d.srcIp}` : null,
+    `last seen ${timeAgo(d.lastSeen)}`,
+    d.count > 1 ? `${d.count} connections` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** "Seen on Wi-Fi, not registered" card for the Devices page. Updates itself. */
+function unregisteredCard(vlans) {
+  const box = h('div');
+  let showAll = false;
+  let latest = null;
+  const LIMIT = 5;
+
+  const paint = () => {
+    const list = latest?.devices ?? [];
+    if (!latest?.available || list.length === 0) return box.replaceChildren();
+    const shown = showAll ? list : list.slice(0, LIMIT);
+    box.replaceChildren(
+      h(
+        'div',
+        { class: 'card unregistered' },
+        h('div', { class: 'card-head' }, h('h2', {}, 'Seen on Wi-Fi, not registered'), h('span', { class: 'muted small' }, `${list.length} device${list.length === 1 ? '' : 's'} on the guest VLAN`)),
+        h(
+          'table',
+          {},
+          h(
+            'tbody',
+            {},
+            shown.map((d) =>
+              h(
+                'tr',
+                {},
+                h('td', {}, h('span', { class: 'mono' }, d.mac), d.randomMac ? privateTag() : null, h('div', { class: 'muted small' }, seenWhere(d))),
+                h('td', { class: 'actions' }, h('button', { class: 'btn btn-small btn-primary', type: 'button', onclick: () => openDeviceForm({ vlans, prefill: { mac: d.mac } }) }, 'Assign VLAN')),
+              ),
+            ),
+          ),
+        ),
+        list.length > LIMIT
+          ? h('div', { class: 'card-foot' }, h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => { showAll = !showAll; paint(); } }, showAll ? 'Show fewer' : `Show all ${list.length}`))
+          : null,
+      ),
+    );
+  };
+
+  const load = async () => {
+    try {
+      latest = await api('GET', '/api/devices/unregistered');
+      paint();
+    } catch {
+      // Not worth interrupting the page for; the next poll tries again.
+    }
+  };
+  load();
+  // New devices show up within seconds of trying to join Wi-Fi.
+  setPageTimer(load, 5000);
+  return box;
+}
+
 async function devicesView() {
   const [devices, vlans] = await Promise.all([api('GET', '/api/devices'), api('GET', '/api/vlans')]);
   const vlanLabel = (id) => {
@@ -211,29 +328,7 @@ async function devicesView() {
   };
   const guest = vlans.find((v) => v.isGuest);
 
-  const edit = (device) => {
-    const mac = h('input', { type: 'text', name: 'mac', value: device?.mac ?? '', placeholder: 'aa:bb:cc:dd:ee:ff', autocomplete: 'off', spellcheck: 'false' });
-    const name = h('input', { type: 'text', name: 'name', value: device?.name ?? '', placeholder: 'Living room TV', maxlength: '64' });
-    const vlan = h(
-      'select',
-      { name: 'vlanId' },
-      vlans.map((v) => h('option', { value: v.id, selected: device ? v.id === device.vlanId : !v.isGuest && v === vlans.find((x) => !x.isGuest) }, `${v.id} · ${v.name}${v.isGuest ? ' (guest)' : ''}`)),
-    );
-    openForm({
-      title: device ? 'Edit device' : 'Add device',
-      fields: [
-        field('Name', name),
-        field('MAC address', mac, 'Any format: aa:bb:cc:dd:ee:ff, AA-BB-CC-DD-EE-FF or aabb.ccdd.eeff. Turn off "private/random MAC" for this network on the device, or the address will change.'),
-        field('VLAN', vlan),
-      ],
-      onSubmit: async () => {
-        const body = { name: name.value, mac: mac.value, vlanId: Number(vlan.value) };
-        if (device) await api('PUT', `/api/devices/${device.id}`, body);
-        else await api('POST', '/api/devices', body);
-        render();
-      },
-    });
-  };
+  const edit = (device) => openDeviceForm({ device, vlans });
 
   if (vlans.length === 0) {
     return [
@@ -245,6 +340,18 @@ async function devicesView() {
   return [
     pageHead('Devices', 'Add device', () => edit()),
     h('p', { class: 'lede' }, `Known devices get their VLAN. Anything not listed here goes to the guest VLAN (${guest ? vlanLabel(guest.id) : 'none set'}).`),
+    unregisteredCard(vlans),
+    (() => {
+      const count = devices.filter((d) => isPrivateMac(d.mac)).length;
+      if (!count) return null;
+      return h(
+        'div',
+        { class: 'notice warn' },
+        h('strong', {}, `${count} registered device${count === 1 ? ' uses a' : 's use'} private MAC address${count === 1 ? '' : 'es'}. `),
+        `${count === 1 ? 'It stays' : 'They stay'} on the right VLAN only while the device keeps the address fixed for this network. `,
+        h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPrivateMacHelp(); } }, 'How to keep it fixed'),
+      );
+    })(),
     h(
       'div',
       { class: 'card' },
@@ -262,7 +369,7 @@ async function devicesView() {
                   'tr',
                   {},
                   h('td', {}, d.name),
-                  h('td', { class: 'mono' }, d.mac),
+                  h('td', {}, h('span', { class: 'mono' }, d.mac), isPrivateMac(d.mac) ? privateTag() : null),
                   h('td', {}, vlanLabel(d.vlanId)),
                   h(
                     'td',
@@ -530,6 +637,7 @@ async function showAuth() {
   clearInterval(pageTimer);
   $('#header').hidden = true;
   $('#banner').hidden = true;
+  $('#footer').hidden = true;
   if ($('#dialog').open) $('#dialog').close();
   $('#main').replaceChildren(authView(session.setupRequired));
 }
@@ -681,7 +789,56 @@ function timeAgo(iso) {
 }
 
 const PRIVATE_MAC_HINT =
-  'Private (randomized) MAC address. Phones can change it, which would drop this device back to the guest VLAN. Turn off “Private Wi-Fi address” for this network on the device, then register its real MAC.';
+  'Private (randomized) MAC address. That’s fine if the device keeps the same address for this network, but if it rotates the address, the device drops back to the guest VLAN. Set it to “Fixed” or “Off” for this network on the device. Click for how.';
+
+// Per-platform steps. Wording follows each OS's own settings labels.
+const PRIVATE_MAC_STEPS = [
+  ['iPhone / iPad (iOS 18+)', 'Settings → Wi-Fi → tap ⓘ next to the network → Rotate Wi-Fi Address: Off (or Private Wi-Fi Address: Fixed / Off). On iOS 17 and earlier, turn off “Private Wi-Fi Address”.'],
+  ['Android', 'Settings → Network & internet → Internet → tap ⚙ next to the network → Privacy → Use device MAC. (“Use randomized MAC” also works on most phones, as long as it isn’t set to change every time it connects.)'],
+  ['Mac (macOS 15+)', 'System Settings → Wi-Fi → Details next to the network → Private Wi-Fi address: Fixed or Off. Avoid “Rotating”.'],
+  ['Windows 11', 'Settings → Network & internet → Wi-Fi → the network’s properties → Random hardware addresses: Off. Avoid “Change daily”.'],
+  ['Game consoles, TVs, smart-home devices', 'These almost always use their real MAC, so there’s usually nothing to change.'],
+];
+
+/** Explain private MACs and how to stop them changing, in a dialog. */
+function showPrivateMacHelp() {
+  const dialog = $('#dialog');
+  // Opened from inside another dialog (e.g. the device form): come back to it after.
+  const previous = dialog.open ? [...dialog.childNodes] : null;
+  const close = () => {
+    if (previous) dialog.replaceChildren(...previous);
+    else dialog.close();
+  };
+  dialog.replaceChildren(
+    h(
+      'div',
+      { class: 'help' },
+      h('h2', {}, 'Private MAC addresses'),
+      h(
+        'p',
+        {},
+        'Phones, tablets and laptops can show each Wi-Fi network a made-up (“private”) MAC address instead of their real one. You can tell because the second character is 2, 6, A or E.',
+      ),
+      h(
+        'p',
+        {},
+        'eezee-radius recognises devices by MAC address. A private address that stays the same for your network works fine: register it like any other. But if the device ',
+        h('strong', {}, 'rotates'),
+        ' it (some do every few weeks, or each time they reconnect), it will look like a new device and end up on the guest VLAN again.',
+      ),
+      h('p', {}, 'To keep a device on its VLAN, set its private address to “Fixed” or turn it off for your network:'),
+      h('dl', { class: 'help-steps' }, PRIVATE_MAC_STEPS.flatMap(([os, steps]) => [h('dt', {}, os), h('dd', {}, steps)])),
+      h('p', { class: 'muted small' }, 'After changing it, the device reconnects with its new address. It appears under “Seen on Wi-Fi, not registered” on the Devices page, where you can register it.'),
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn btn-primary', type: 'button', onclick: close }, previous ? 'Back' : 'Got it')),
+    ),
+  );
+  if (!dialog.open) dialog.showModal();
+}
+
+/** The small “private” tag next to a MAC. Click it for the help dialog. */
+function privateTag() {
+  return h('button', { class: 'tag tag-button', type: 'button', title: PRIVATE_MAC_HINT, onclick: showPrivateMacHelp }, 'private');
+}
 
 /** The UniFi page shell when UniFi isn't connected or can't be reached. */
 async function unifiGate(tab) {
@@ -728,11 +885,7 @@ async function unifiClientsView() {
 
   const displayName = (c) => c.registered?.name ?? c.name ?? c.hostname ?? c.vendor ?? c.mac;
   // Names from UniFi can be anything; fit them to eezee-radius's rules.
-  const safeName = (c) =>
-    displayName(c)
-      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
-      .trim()
-      .slice(0, 64) || c.mac;
+  const safeName = (c) => cleanName(displayName(c)) || c.mac;
 
   const tbody = h('tbody');
   const saveBar = h('div', { class: 'save-bar', hidden: true });
@@ -779,7 +932,7 @@ async function unifiClientsView() {
             .join(' · '),
         ),
       ),
-      h('td', {}, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', {}, h('span', { class: 'mono' }, c.mac), c.randomMac ? privateTag() : null),
       h(
         'td',
         { class: 'hide-sm' },
@@ -890,6 +1043,7 @@ async function unifiCheckView() {
     return unifiErrorView('check', err);
   }
 
+  const vlans = await api('GET', '/api/vlans');
   const macAuth = data.wlans.filter((w) => w.macAuth);
   const vlanLabel = (v) => (v ? `${v.vlan}${v.name ? ` · ${v.name}` : ''}` : '—');
   const ACTUAL_SOURCE = { client: 'reported by UniFi', network: 'from the client’s network', subnet: 'from the client’s IP address' };
@@ -910,10 +1064,18 @@ async function unifiCheckView() {
         h('div', {}, c.name ?? c.mac),
         h('div', { class: 'muted small' }, [c.registered ? null : 'not registered', c.vendor, c.ip].filter(Boolean).join(' · ')),
       ),
-      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? h('span', { class: 'tag', title: PRIVATE_MAC_HINT }, 'private') : null),
+      h('td', { class: 'hide-sm' }, h('span', { class: 'mono' }, c.mac), c.randomMac ? privateTag() : null),
       h('td', {}, vlanLabel(c.expected), c.expected ? h('div', { class: 'muted small' }, c.expected.source === 'guest' ? 'guest (not registered)' : 'registered') : null),
       h('td', {}, vlanLabel(c.actual), c.actual.source ? h('div', { class: 'muted small' }, ACTUAL_SOURCE[c.actual.source]) : null),
-      h('td', {}, h('span', { class: `pill ${cls}` }, label), c.reason ? h('div', { class: 'muted small reason' }, c.reason) : null),
+      h(
+        'td',
+        {},
+        h('span', { class: `pill ${cls}` }, label),
+        c.reason ? h('div', { class: 'muted small reason' }, c.reason) : null,
+        !c.registered && vlans.length
+          ? h('div', {}, h('button', { class: 'btn btn-small', type: 'button', onclick: () => openDeviceForm({ vlans, prefill: { mac: c.mac, name: cleanName(c.name) } }) }, 'Assign VLAN'))
+          : null,
+      ),
     );
   };
 
@@ -972,8 +1134,9 @@ function logTime(iso) {
 }
 
 async function logsView() {
-  let data = await api('GET', '/api/logs');
+  let [data, vlans, devices] = await Promise.all([api('GET', '/api/logs'), api('GET', '/api/vlans'), api('GET', '/api/devices')]);
   let filter = 'all';
+  const macKey = (mac) => (mac ?? '').toLowerCase().replace(/[^0-9a-f]/g, '');
   let query = '';
 
   const hintsBox = h('div');
@@ -997,7 +1160,17 @@ async function logsView() {
     if (e.srcIp) parts.push(`from ${e.apName ? `${e.apName} (${e.srcIp})` : e.srcIp}`);
     if (e.ssid) parts.push(`SSID “${e.ssid}”`);
     if (e.nasId) parts.push(`AP ${e.nasId}`);
-    return parts.length ? h('div', { class: 'muted small mono-ish' }, parts.join(' · ')) : null;
+    if (!parts.length) return null;
+    return h('div', { class: 'muted small mono-ish' }, parts.join(' · '), e.mac && isPrivateMac(e.mac) ? privateTag() : null);
+  };
+
+  // Wi-Fi requests carrying a MAC get a button: register it, or change its VLAN.
+  const deviceAction = (e) => {
+    if (e.source !== 'radius' || !e.mac || e.eap || !['accept', 'reject'].includes(e.kind) || vlans.length === 0) return null;
+    const device = devices.find((d) => macKey(d.mac) === macKey(e.mac));
+    return device
+      ? h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => openDeviceForm({ device, vlans }) }, 'Change VLAN')
+      : h('button', { class: 'btn btn-small', type: 'button', onclick: () => openDeviceForm({ vlans, prefill: { mac: e.mac } }) }, 'Assign VLAN');
   };
 
   const row = (e) => {
@@ -1009,6 +1182,7 @@ async function logsView() {
       h('td', {}, h('span', { class: `pill ${cls}` }, label)),
       h('td', { class: 'hide-sm muted small' }, e.source === 'radius' ? 'RADIUS' : 'App'),
       h('td', {}, h('div', {}, e.title ?? e.kind), details(e), e.hint ? h('div', { class: 'muted small reason-wide' }, e.hint) : null),
+      h('td', { class: 'actions' }, deviceAction(e)),
     );
   };
 
@@ -1020,14 +1194,14 @@ async function logsView() {
     );
     const visible = data.events.filter(matches);
     tbody.replaceChildren(
-      ...(visible.length ? visible.map(row) : [h('tr', {}, h('td', { colspan: '4', class: 'empty' }, data.events.length ? 'Nothing matches.' : 'No events yet.'))]),
+      ...(visible.length ? visible.map(row) : [h('tr', {}, h('td', { colspan: '5', class: 'empty' }, data.events.length ? 'Nothing matches.' : 'No events yet.'))]),
     );
     meta.textContent = `${data.lastRequestAt ? `Last Wi-Fi request ${timeAgo(data.lastRequestAt)}` : 'No Wi-Fi requests yet'} · updated ${new Date(data.fetchedAt).toLocaleTimeString()}`;
   }
 
   async function refresh() {
     try {
-      data = await api('GET', '/api/logs');
+      [data, devices] = await Promise.all([api('GET', '/api/logs'), api('GET', '/api/devices')]);
       paint();
     } catch (err) {
       if (err.status !== 401) meta.textContent = `Couldn’t refresh: ${err.message}`;
@@ -1068,7 +1242,7 @@ async function logsView() {
     h(
       'div',
       { class: 'card' },
-      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, ''), h('th', { class: 'hide-sm' }, 'Source'), h('th', {}, 'Event'))), tbody),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, ''), h('th', { class: 'hide-sm' }, 'Source'), h('th', {}, 'Event'), h('th', {}))), tbody),
     ),
   ];
 }

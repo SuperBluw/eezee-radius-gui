@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseEventLine, parseServerLine, explain, readRadiusEvents, readTailLines, summarize } from '../src/radius-log.js';
+import { parseEventLine, parseServerLine, explain, readRadiusEvents, readTailLines, summarize, unregisteredDevices } from '../src/radius-log.js';
 import { loggedIn } from './helpers.js';
 
 const hex = (s) => Buffer.from(s, 'utf8').toString('hex');
@@ -234,4 +234,66 @@ test('GET /api/logs in dry-run mode has app events only', async (t) => {
   const res = await s.req('GET', '/api/logs');
   assert.equal(res.body.radiusAvailable, false);
   assert.ok(res.body.events.every((e) => e.source === 'app'));
+});
+
+// ---- unregistered devices ----------------------------------------------------------------
+
+test('unregisteredDevices groups guest accepts by MAC and skips registered, EAP and MAC-less ones', async () => {
+  const dir = logsDir();
+  const t = Date.parse('2026-12-01T10:00:00Z') / 1000;
+  fs.writeFileSync(
+    path.join(dir, 'radius-events.jsonl'),
+    [
+      eventLine({ t, cli: '02-00-00-00-00-01', vlan: '99', called: '11-22-33-44-55-66:Home' }),
+      eventLine({ t: t + 60, cli: '02-00-00-00-00-01', vlan: '99', called: '11-22-33-44-55-66:Home' }),
+      eventLine({ t: t + 30, cli: '00-11-22-33-44-55', vlan: '99', src: '192.168.1.33' }),
+      eventLine({ t: t + 40, cli: 'AA-BB-CC-DD-EE-FF', vlan: '30' }), // registered (TV)
+      eventLine({ t: t + 50, cli: '00-11-22-33-44-66', vlan: '99', eap: '13' }), // EAP
+      eventLine({ t: t + 55, cli: 'not-a-mac', vlan: '99' }),
+      eventLine({ t: t + 58, type: 'Access-Reject', cli: '00-11-22-33-44-77' }),
+    ].join('\n') + '\n',
+  );
+  const list = unregisteredDevices(await readRadiusEvents(dir, STATE));
+  assert.deepEqual(
+    list.map((d) => [d.mac, d.count, d.randomMac]),
+    [
+      ['02:00:00:00:00:01', 2, true],
+      ['00:11:22:33:44:55', 1, false],
+    ],
+  );
+  assert.equal(list[0].lastSeen, new Date((t + 60) * 1000).toISOString());
+  assert.equal(list[0].firstSeen, new Date(t * 1000).toISOString());
+  assert.equal(list[0].ssid, 'Home');
+  assert.equal(list[0].apName, 'Living room AP');
+  assert.equal(list[1].apName, 'Upstairs APs');
+});
+
+test('GET /api/devices/unregistered lists guests until they are registered', async (t) => {
+  const dir = logsDir();
+  const s = await loggedIn({ logsDir: dir });
+  t.after(s.close);
+  await s.req('POST', '/api/vlans', { id: 99, name: 'Guests' });
+  await s.req('POST', '/api/vlans', { id: 30, name: 'Media' });
+  fs.writeFileSync(path.join(dir, 'radius-events.jsonl'), eventLine({ t: Math.floor(Date.now() / 1000), cli: '00-11-22-33-44-55', vlan: '99' }) + '\n');
+
+  let res = await s.req('GET', '/api/devices/unregistered');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.available, true);
+  assert.deepEqual(res.body.devices.map((d) => d.mac), ['00:11:22:33:44:55']);
+
+  res = await s.req('POST', '/api/devices', { name: 'Laptop', mac: res.body.devices[0].mac, vlanId: 30 });
+  assert.equal(res.status, 201);
+  res = await s.req('GET', '/api/devices/unregistered');
+  assert.deepEqual(res.body.devices, []);
+
+  s.clearCookie();
+  res = await s.req('GET', '/api/devices/unregistered');
+  assert.equal(res.status, 401);
+});
+
+test('GET /api/devices/unregistered in dry-run mode is empty', async (t) => {
+  const s = await loggedIn();
+  t.after(s.close);
+  const res = await s.req('GET', '/api/devices/unregistered');
+  assert.deepEqual([res.body.available, res.body.devices], [false, []]);
 });

@@ -5,6 +5,7 @@
 **Put every device on your home Wi-Fi onto the right VLAN, from a simple web page.**
 
 [![CI](https://github.com/SuperBluw/eezee-radius-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperBluw/eezee-radius-gui/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/SuperBluw/eezee-radius-gui?sort=semver)](https://github.com/SuperBluw/eezee-radius-gui/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Docker Compose](https://img.shields.io/badge/runs%20with-docker%20compose-2496ED?logo=docker&logoColor=white)
 ![FreeRADIUS 3.2](https://img.shields.io/badge/FreeRADIUS-3.2-0b5394)
@@ -41,7 +42,9 @@ you, so you never edit a FreeRADIUS file by hand.
 | 🔌 **UniFi integration** | Pull your client list straight from your UniFi controller and assign VLANs from a dropdown. Read-only, with certificate pinning. |
 | 🔍 **VLAN check** | See which connected devices are on the VLAN they should be on, and which need to reconnect. |
 | 🩺 **Logs that explain themselves** | Every Wi-Fi request is shown live with a plain-English diagnosis, e.g. "wrong shared secret" or "AP not registered". |
-| 🐳 **Two containers, no fuss** | The official FreeRADIUS image plus a small Node.js app. No database, no build step, no Docker socket. |
+| ➕ **One-click registration** | New devices that land on the guest VLAN show up on the Devices page within seconds. Click **Assign VLAN** and you're done. |
+| 🕵️ **Private MAC warnings** | Randomized phone and laptop MACs are flagged everywhere, with steps for each OS to keep them from changing. |
+| 🐳 **Prebuilt, easy to update** | One compose file, prebuilt images for amd64 and arm64 (Raspberry Pi). Update with `docker compose pull`. No database, no Docker socket. |
 
 ## 🚀 Quick start
 
@@ -57,11 +60,17 @@ you, so you never edit a FreeRADIUS file by hand.
 
 **1. Start it**
 
+All you need is the compose file from the
+[latest release](https://github.com/SuperBluw/eezee-radius-gui/releases/latest):
+
 ```sh
-git clone https://github.com/SuperBluw/eezee-radius-gui.git eezee-radius
-cd eezee-radius
+mkdir eezee-radius && cd eezee-radius
+curl -fsSLO https://github.com/SuperBluw/eezee-radius-gui/releases/latest/download/docker-compose.yml
 docker compose up -d
 ```
+
+On Windows, run the same commands in PowerShell, using `curl.exe` instead of
+`curl`. Prefer building it yourself? See [from source](#-development).
 
 **2. Open `http://<server-ip>:8080` and create the admin account.** Do this
 straight away: until you do, anyone who can reach port 8080 could claim it.
@@ -91,6 +100,17 @@ The pill in the header shows **Live** when FreeRADIUS is running your latest
 changes.
 
 ## 📸 A tour of the app
+
+### Register new devices in one click
+
+Connect a device to Wi-Fi and it appears at the top of the Devices page under
+**Seen on Wi-Fi, not registered**, with the network and AP it used. Click
+**Assign VLAN**, give it a name, pick a VLAN, and it's registered. The same
+button is on every Wi-Fi request in the Logs and on unregistered devices in
+the UniFi VLAN check.
+
+MACs with a **private** tag are randomized addresses. Click the tag to see how
+to keep them fixed on iPhone, Android, Mac and Windows.
 
 ### UniFi clients: assign VLANs from your controller's device list
 
@@ -181,8 +201,8 @@ Two containers share one volume:
 
 | Container | Image | Ports | Job |
 | --- | --- | --- | --- |
-| `freeradius` | official `freeradius/freeradius-server:latest-3.2` | 1812/udp, 1813/udp | Answers RADIUS. A small [supervisor script](freeradius/supervisor.sh) validates and installs new config. |
-| `app` | built from this repo (Node.js) | 8080/tcp | Web UI and API. Stores your data and writes FreeRADIUS config. Never handles RADIUS packets itself. |
+| `freeradius` | `ghcr.io/superbluw/eezee-radius-freeradius`: the official `freeradius/freeradius-server:latest-3.2` plus a small [supervisor script](freeradius/supervisor.sh) | 1812/udp, 1813/udp | Answers RADIUS. The supervisor validates and installs new config. |
+| `app` | `ghcr.io/superbluw/eezee-radius-app` (Node.js) | 8080/tcp | Web UI and API. Stores your data and writes FreeRADIUS config. Never handles RADIUS packets itself. |
 
 The app generates two files from your data, and nothing else:
 
@@ -234,9 +254,10 @@ that profile.
 Two things trip people up:
 
 - **Private / random MAC addresses.** Phones use a different MAC per network by
-  default. For devices you register, set the network's private address to
-  **Off** or **Fixed** (iOS), or "Use device MAC" (Android). Otherwise they can
-  drop back to the guest VLAN.
+  default. That's fine while the address stays *fixed*, but devices that
+  *rotate* it drop back to the guest VLAN. Set the private address to **Fixed**
+  or **Off** for your network (iOS/macOS), or "Use device MAC" (Android).
+  Click any **private** tag in the app for steps per OS.
 - **Changes apply on reconnect.** RADIUS decides the VLAN when a device joins,
   so toggle Wi-Fi to pick up a change straight away.
 
@@ -381,16 +402,47 @@ It holds your RADIUS secrets, UniFi password and admin password hash. Keep it
 private, and never commit it. To restore, copy it back the same way and
 restart the app.
 
-**Upgrade**
+**Update**
+
+In the folder with your `docker-compose.yml`:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+That's it. Your devices, VLANs and settings live in Docker volumes and are
+kept, and FreeRADIUS restores the last applied config on start, so there's no
+need to press Apply. The running version is shown at the bottom of every page.
+
+Every release also gets a fresh FreeRADIUS 3.2.x base. To stay on a specific
+version instead of the latest, create a `.env` file next to
+`docker-compose.yml`:
+
+```sh
+EEZEE_VERSION=0.2.0
+```
+
+To roll back, set an older version there and run the two commands again. Each
+release's notes are on the
+[releases page](https://github.com/SuperBluw/eezee-radius-gui/releases).
+
+<details>
+<summary>Upgrading an install that was set up with <code>git clone</code> (before releases)</summary>
+
+Your data is kept: the volumes are the same. Pull the latest code, then switch
+to the prebuilt images:
 
 ```sh
 git pull
-docker compose pull          # newer FreeRADIUS 3.2.x
-docker compose up -d --build
+docker compose pull
+docker compose up -d --remove-orphans
 ```
 
-FreeRADIUS restores the last applied config on start, so there's no need to
-press Apply afterwards.
+Or keep building from your checkout with the dev file (see
+[Development](#-development)).
+
+</details>
 
 **Forgot the admin password?**
 
@@ -465,6 +517,20 @@ npm run fake-unifi   # a fake UniFi controller on https://127.0.0.1:8443 (admin 
 npm test
 ```
 
+**Run the full stack from source.** This builds both images from your
+checkout instead of pulling releases. It uses the same volumes, so your data
+carries over:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+**CI and releases.** [GitHub Actions](.github/workflows/ci.yml) runs the tests
+and a Docker end-to-end test on every push and pull request. Pushing a `v*`
+tag [publishes a release](.github/workflows/release.yml): multi-arch images on
+GHCR plus a GitHub release with `docker-compose.yml` attached. See
+[docs/releasing.md](docs/releasing.md).
+
 <details>
 <summary><b>Project layout</b></summary>
 
@@ -486,7 +552,11 @@ src/
   unifi-vlan-check.js  expected vs actual VLAN for connected clients
 public/                UI: index.html, app.js, style.css (no build step)
 freeradius/
+  Dockerfile           official FreeRADIUS 3.2 image + supervisor.sh
   supervisor.sh        FreeRADIUS entrypoint: validate → install → restart, logs
+docker-compose.yml     the release: prebuilt images from GHCR
+docker-compose.dev.yml build both images from this checkout instead
+.github/workflows/     ci.yml (tests + smoke test), release.yml (publish on v* tags)
 test/                  node:test suites + expected config fixtures
 scripts/
   smoke-test.sh        end-to-end RADIUS test against a running stack
@@ -529,6 +599,7 @@ Every create/update/delete response includes an `apply` object
 | [docs/ap-setup.md](docs/ap-setup.md) | Configuring UniFi / OpenWrt, Docker networking, troubleshooting |
 | [docs/unifi.md](docs/unifi.md) | Connecting to a UniFi controller: account, certificates, clients, VLAN check |
 | [docs/architecture.md](docs/architecture.md) | Components, apply flow, data model, logs, security |
+| [docs/releasing.md](docs/releasing.md) | Cutting a release: version bump, tag, what the workflow publishes |
 | [docs/mvp-spec.md](docs/mvp-spec.md) | The original MVP brief, plus notes on how it was implemented |
 
 ## 📄 License
